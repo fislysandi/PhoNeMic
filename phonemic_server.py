@@ -268,11 +268,13 @@ class PureMumbleServer:
         self.next_session_id = 1
         self.running = False
 
-        # Audio settings
+        # Audio settings - Mumble uses 20ms frames (960 samples at 48kHz)
         self.sample_rate = 48000
         self.channels = 1
-        self.frame_duration = 10  # ms
-        self.frame_size = int(self.sample_rate * self.frame_duration / 1000)
+        self.frame_duration = 20  # ms - Mumble standard
+        self.frame_size = int(
+            self.sample_rate * self.frame_duration / 1000
+        )  # 960 samples
 
         # Opus decoder
         self.opus_decoder = None
@@ -719,16 +721,38 @@ class PureMumbleServer:
             return
 
         try:
-            # Decode Opus directly (no encryption for tunnel messages)
-            pcm = self.opus_decoder.decode(payload, self.frame_size)
+            opus_data = payload
 
-            # Add to audio queue
-            if not self.audio_queue.full():
-                self.audio_queue.put(pcm)
+            # Try to decrypt if we have keys
+            if CRYPTO_AVAILABLE and user.decrypt_key and user.cipher:
+                try:
+                    # Mumble uses OCB-AES mode, but we'll try simple ECB as fallback
+                    # The actual decryption is more complex in real Mumble
+                    decrypted = user.cipher.decrypt(opus_data)
+                    if decrypted:
+                        opus_data = decrypted
+                except:
+                    # Decryption failed, try decoding as-is (might be unencrypted)
+                    pass
 
-            # Call callback if set
-            if self.on_audio:
-                self.on_audio(pcm)
+            # Decode Opus - try different frame sizes
+            pcm = None
+            for frame_size in [self.frame_size, 960, 480, 1920]:
+                try:
+                    pcm = self.opus_decoder.decode(opus_data, frame_size)
+                    if pcm and len(pcm) > 0:
+                        break
+                except:
+                    continue
+
+            if pcm and len(pcm) > 0:
+                # Add to audio queue
+                if not self.audio_queue.full():
+                    self.audio_queue.put(pcm)
+
+                # Call callback if set
+                if self.on_audio:
+                    self.on_audio(pcm)
 
         except Exception as e:
             # Ignore decode errors
@@ -819,12 +843,24 @@ class PureMumbleServer:
             return
 
         try:
+            # Use a larger buffer for smoother playback (40ms = 2x frame size)
+            buffer_size = self.frame_size * 2
+
             with sd.OutputStream(
                 samplerate=self.sample_rate,
                 channels=self.channels,
                 dtype="int16",
-                blocksize=self.frame_size,
+                blocksize=buffer_size,
+                latency="low",
             ) as stream:
+                print(
+                    f"   Audio output: {self.sample_rate}Hz, buffer={buffer_size} samples"
+                )
+
+                # Pre-buffer: collect a few packets before starting to prevent underruns
+                pre_buffer = []
+                pre_buffer_target = 3
+
                 while self.running:
                     try:
                         # Get audio from queue
@@ -833,11 +869,21 @@ class PureMumbleServer:
                         # Convert to numpy array
                         audio = np.frombuffer(pcm, dtype=np.int16)
 
-                        # Write to output
                         if len(audio) > 0:
-                            stream.write(audio)
+                            if len(pre_buffer) < pre_buffer_target:
+                                pre_buffer.append(audio)
+                                if len(pre_buffer) >= pre_buffer_target:
+                                    print(f"   🎵 Audio playback started")
+                            else:
+                                # Write to output
+                                stream.write(audio)
 
                     except queue.Empty:
+                        # If queue is empty and we have pre-buffer, play it
+                        if pre_buffer and len(pre_buffer) >= pre_buffer_target:
+                            for audio in pre_buffer:
+                                stream.write(audio)
+                            pre_buffer = []
                         continue
                     except Exception as e:
                         print(f"Audio write error: {e}")
