@@ -424,8 +424,8 @@ class PureMumbleServer:
 
     def _handle_client(self, sock: socket.socket, addr: tuple):
         """Handle a client connection"""
-        # Set socket timeout - longer timeout for idle connections
-        sock.settimeout(60.0)  # 60 second timeout for idle connections
+        # Set socket timeout
+        sock.settimeout(30.0)
 
         session_id = self.next_session_id
         self.next_session_id += 1
@@ -440,82 +440,55 @@ class PureMumbleServer:
 
             # Handle messages
             message_count = 0
-            last_activity = time.time()
-            ping_interval = 10.0  # Send server ping every 10 seconds
-
             while self.running:
                 message_count += 1
+                print(f"📥 [{user.name}] Waiting for message #{message_count}...")
 
-                # Check if we need to send a keepalive ping
-                if time.time() - last_activity > ping_interval:
-                    # Send ping to keep connection alive
-                    self._send_ping(sock)
-                    last_activity = time.time()
+                # Read message header (6 bytes: type[2] + reserved[0] + length[4])
+                header = self._recv_all(sock, 6)
+                if not header:
+                    print(f"   No header received (timeout or disconnect)")
+                    break
 
-                # Try to receive message with timeout
-                sock.settimeout(1.0)  # 1 second timeout for responsive loop
+                msg_type = struct.unpack(">H", header[:2])[0]
+                msg_len = struct.unpack(">I", header[2:6])[0]
 
+                msg_names = {
+                    0: "Version",
+                    1: "UDPTunnel",
+                    2: "Authenticate",
+                    3: "Ping",
+                    4: "Reject",
+                    5: "ServerSync",
+                    6: "ChannelRemove",
+                    7: "ChannelState",
+                    8: "UserRemove",
+                    9: "UserState",
+                    15: "CryptSetup",
+                    21: "CodecVersion",
+                }
+                msg_name = msg_names.get(msg_type, f"Type{msg_type}")
+
+                print(f"   Received {msg_name} (type={msg_type}, len={msg_len})")
+
+                # Read message payload
+                if msg_len > 0:
+                    payload = self._recv_all(sock, msg_len)
+                    if not payload:
+                        print(f"   Failed to read payload")
+                        break
+                else:
+                    payload = b""
+
+                # Handle message
                 try:
-                    # Read message header (6 bytes: type[2] + reserved[0] + length[4])
-                    header = self._recv_all(sock, 6)
-                    if not header:
-                        # No data available, check if we should continue
-                        continue
+                    self._handle_message(sock, user, msg_type, payload)
+                    print(f"   ✓ Handled {msg_name}")
+                except Exception as e:
+                    print(f"   ❌ Error handling {msg_name}: {e}")
+                    import traceback
 
-                    last_activity = time.time()
-                    msg_type = struct.unpack(">H", header[:2])[0]
-                    msg_len = struct.unpack(">I", header[2:6])[0]
-
-                    # Only print non-ping messages to reduce spam
-                    is_ping = msg_type == MESSAGE_TYPES["Ping"]
-
-                    if not is_ping or message_count <= 10:
-                        msg_names = {
-                            0: "Version",
-                            1: "UDPTunnel",
-                            2: "Authenticate",
-                            3: "Ping",
-                            4: "Reject",
-                            5: "ServerSync",
-                            6: "ChannelRemove",
-                            7: "ChannelState",
-                            8: "UserRemove",
-                            9: "UserState",
-                            15: "CryptSetup",
-                            21: "CodecVersion",
-                        }
-                        msg_name = msg_names.get(msg_type, f"Type{msg_type}")
-                        print(
-                            f"📥 [{user.name}] #{message_count}: {msg_name} (type={msg_type}, len={msg_len})"
-                        )
-
-                    # Read message payload
-                    if msg_len > 0:
-                        payload = self._recv_all(sock, msg_len)
-                        if not payload:
-                            print(f"   ⚠️  Failed to read payload")
-                            break
-                    else:
-                        payload = b""
-
-                    # Handle message
-                    try:
-                        self._handle_message(sock, user, msg_type, payload)
-                        if not is_ping or message_count <= 10:
-                            print(f"   ✓ Handled")
-                    except Exception as e:
-                        print(f"   ❌ Error: {e}")
-
-                except socket.timeout:
-                    # No message received in 1 second, continue loop
-                    # This allows us to send periodic pings
-                    continue
-
-        except Exception as e:
-            print(f"❌ Client error: {e}")
-            import traceback
-
-            traceback.print_exc()
+                    traceback.print_exc()
 
         except Exception as e:
             print(f"❌ Client error: {e}")
@@ -537,7 +510,7 @@ class PureMumbleServer:
     def _recv_all(self, sock: socket.socket, n: int) -> Optional[bytes]:
         """Receive exactly n bytes with timeout handling"""
         data = b""
-        sock.settimeout(30.0)  # 30 second timeout (Mumble spec allows up to 30s)
+        sock.settimeout(5.0)  # 5 second timeout per read
 
         while len(data) < n:
             try:
@@ -546,10 +519,7 @@ class PureMumbleServer:
                     return None
                 data += chunk
             except socket.timeout:
-                # Timeout - this is OK, client might be idle
-                # Return what we have so far (might be partial)
-                if len(data) > 0:
-                    continue
+                # Timeout - check if still connected
                 return None
             except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
                 # Connection closed or SSL error
@@ -737,15 +707,6 @@ class PureMumbleServer:
         payload += make_protobuf_varint(7, 0)  # deaf = false
 
         self._send_message(sock, MESSAGE_TYPES["UserState"], payload)
-
-    def _send_ping(self, sock: socket.socket):
-        """Send ping to client to keep connection alive"""
-        # Simple ping with timestamp
-        import time
-
-        timestamp = int(time.time() * 1000)  # milliseconds
-        payload = struct.pack(">Q", timestamp)  # 8 bytes timestamp
-        self._send_message(sock, MESSAGE_TYPES["Ping"], payload)
 
     def _handle_ping(self, sock: socket.socket, payload: bytes):
         """Handle ping - must respond to keep connection alive"""
