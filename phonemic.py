@@ -19,6 +19,7 @@ import sys
 import subprocess
 import time
 import signal
+import atexit
 import tempfile
 import shutil
 import socket
@@ -223,6 +224,44 @@ class PhoneMicServer:
         self.temp_dir = Path(tempfile.gettempdir()) / "phonemic"
         self.sink_id: Optional[str] = None
         self.source_id: Optional[str] = None
+        self._cleanup_done = False
+        self._original_sigint = None
+        self._original_sigterm = None
+
+        # Register cleanup handlers
+        self._register_cleanup_handlers()
+
+    def _register_cleanup_handlers(self):
+        """Register signal handlers and atexit for automatic cleanup"""
+        # Store original handlers
+        self._original_sigint = signal.signal(signal.SIGINT, self._signal_handler)
+        self._original_sigterm = signal.signal(signal.SIGTERM, self._signal_handler)
+
+        # Register atexit handler
+        atexit.register(self._atexit_cleanup)
+
+    def _signal_handler(self, signum, frame):
+        """Handle termination signals"""
+        signal_name = "SIGINT" if signum == signal.SIGINT else "SIGTERM"
+        print(
+            f"\n{Colors.WARNING}🛑 Received {signal_name}, cleaning up...{Colors.ENDC}"
+        )
+        self.stop()
+        # Restore original handler and re-raise if callable
+        if signum == signal.SIGINT:
+            signal.signal(signum, self._original_sigint)
+            if callable(self._original_sigint):
+                self._original_sigint(signum, frame)
+        elif signum == signal.SIGTERM:
+            signal.signal(signum, self._original_sigterm)
+            if callable(self._original_sigterm):
+                self._original_sigterm(signum, frame)
+        sys.exit(0)
+
+    def _atexit_cleanup(self):
+        """Cleanup on normal exit (atexit)"""
+        if self.running:
+            self.stop()
 
     def get_tailscale_info(self) -> Optional[Dict[str, Optional[str]]]:
         """Get Tailscale network information"""
@@ -290,8 +329,6 @@ class PhoneMicServer:
 
     def cleanup_existing_virtual_mics(self):
         """Clean up any existing PhoneMic virtual microphones"""
-        log_step("Cleaning up existing virtual microphones")
-
         if not shutil.which("pactl"):
             return
 
@@ -309,6 +346,8 @@ class PhoneMicServer:
             lines = modules_output.split("\n")
 
             current_module = None
+            modules_unloaded = 0
+
             for line in lines:
                 # Module number line
                 if line.startswith("Module #"):
@@ -316,14 +355,19 @@ class PhoneMicServer:
                 # Check if this module is for phonemic
                 elif "phonemic" in line.lower() and current_module:
                     try:
-                        subprocess.run(
+                        result = subprocess.run(
                             ["pactl", "unload-module", current_module],
                             capture_output=True,
                         )
-                        log_success(f"Unloaded existing module {current_module}")
+                        if result.returncode == 0:
+                            modules_unloaded += 1
+                            log_success(f"Unloaded existing module {current_module}")
                     except:
                         pass
                     current_module = None
+
+            if modules_unloaded > 0:
+                log_info(f"Cleaned up {modules_unloaded} existing virtual mic modules")
 
         except Exception as e:
             log_warning(f"Cleanup warning: {e}")
@@ -331,6 +375,9 @@ class PhoneMicServer:
     def setup_virtual_mic(self) -> bool:
         """Setup virtual microphone using PipeWire or PulseAudio"""
         log_step("Setting up virtual microphone")
+
+        # Reset cleanup flag when setting up new virtual mic
+        self._cleanup_done = False
 
         # Clean up any existing virtual mics first
         self.cleanup_existing_virtual_mics()
@@ -371,6 +418,7 @@ class PhoneMicServer:
 
                     if result2.returncode == 0:
                         self.source_id = result2.stdout.strip()
+                        log_success(f"Virtual source created (ID: {self.source_id})")
 
                     log_success("Virtual microphone ready")
                     return True
@@ -464,19 +512,31 @@ class PhoneMicServer:
             log_success("PhoneMic is running!")
             log_info("Press Ctrl+C to stop\n")
 
+            self.running = True
             server.start()
             return True
 
         except ImportError as e:
             log_error(f"Failed to import server module: {e}")
+            self.stop()
             return False
         except KeyboardInterrupt:
             print("\n")
             self.stop()
             return True
+        except Exception as e:
+            log_error(f"Server error: {e}")
+            self.stop()
+            return False
 
     def stop(self):
-        """Stop PhoneMic"""
+        """Stop PhoneMic and cleanup virtual microphone"""
+        # Prevent duplicate cleanup
+        if self._cleanup_done:
+            return
+        self._cleanup_done = True
+        self.running = False
+
         log_step("Stopping PhoneMic")
 
         # Cleanup virtual mic using stored IDs
@@ -484,19 +544,31 @@ class PhoneMicServer:
             try:
                 # Unload the specific modules we created
                 if self.source_id:
-                    subprocess.run(
-                        ["pactl", "unload-module", self.source_id], capture_output=True
+                    result = subprocess.run(
+                        ["pactl", "unload-module", self.source_id],
+                        capture_output=True,
+                        text=True,
                     )
-                    log_success(f"Unloaded source module {self.source_id}")
+                    if result.returncode == 0:
+                        log_success(f"Unloaded source module {self.source_id}")
+                    else:
+                        log_warning(f"Could not unload source module: {result.stderr}")
 
                 if self.sink_id:
-                    subprocess.run(
-                        ["pactl", "unload-module", self.sink_id], capture_output=True
+                    result = subprocess.run(
+                        ["pactl", "unload-module", self.sink_id],
+                        capture_output=True,
+                        text=True,
                     )
-                    log_success(f"Unloaded sink module {self.sink_id}")
+                    if result.returncode == 0:
+                        log_success(f"Unloaded sink module {self.sink_id}")
+                    else:
+                        log_warning(f"Could not unload sink module: {result.stderr}")
 
                 # Also do a general cleanup to catch any orphans
                 self.cleanup_existing_virtual_mics()
+
+                print(f"\n{Colors.GREEN}🧹 Virtual microphone cleaned up{Colors.ENDC}")
 
             except Exception as e:
                 log_warning(f"Cleanup warning: {e}")

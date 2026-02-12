@@ -304,8 +304,9 @@ class PureMumbleServer:
             except Exception as e:
                 print(f"⚠️  Failed to create Opus decoder: {e}")
 
-        # Audio output queue
-        self.audio_queue = queue.Queue(maxsize=50)
+        # Audio output queue - sized to handle network bursts without excessive latency
+        # 60 packets = ~1.2 seconds of audio at 48kHz/20ms frames
+        self.audio_queue = queue.Queue(maxsize=60)
 
         # Server socket
         self.server_socket: Optional[socket.socket] = None
@@ -498,8 +499,15 @@ class PureMumbleServer:
             self.stop()
 
     def stop(self):
-        """Stop the server"""
+        """Stop the server gracefully"""
         self.running = False
+
+        # Clear audio queue to prevent underrun warnings during shutdown
+        try:
+            while not self.audio_queue.empty():
+                self.audio_queue.get_nowait()
+        except:
+            pass
 
         if self.server_socket:
             self.server_socket.close()
@@ -1003,13 +1011,33 @@ class PureMumbleServer:
                     continue
 
             if pcm and len(pcm) > 0:
-                # Validate frame size
-                expected_bytes = self.frame_size * 2  # int16 = 2 bytes
-                if len(pcm) != expected_bytes:
-                    print(
-                        f"   ⚠️  Frame size mismatch: {len(pcm)} bytes, expected {expected_bytes}"
-                    )
+                # Validate frame size - accept variable Opus output sizes
+                # Opus can output 120-5760 samples (2.5ms to 60ms at 48kHz)
+                # At 48kHz mono with int16: 240 bytes (2.5ms) to 11520 bytes (60ms)
+                min_expected = 240  # 120 samples * 2 bytes (2.5ms at 48kHz mono)
+                max_expected = 11520  # 5760 samples * 2 bytes (60ms at 48kHz mono)
+
+                if len(pcm) < min_expected or len(pcm) > max_expected:
+                    # Silently reject obviously wrong sizes (corrupted data)
+                    # Track frame size issues without spamming console
+                    if not hasattr(self, "_frame_size_warning_count"):
+                        self._frame_size_warning_count = 0
+                    self._frame_size_warning_count += 1
+                    if self._frame_size_warning_count <= 3:
+                        print(
+                            f"   ⚠️  Frame size out of range: {len(pcm)} bytes (limit: {min_expected}-{max_expected})"
+                        )
+                    elif self._frame_size_warning_count == 4:
+                        print("   ⚠️  Frame size warnings suppressed (check decoder)")
                     return
+
+                # Log frame size normalization once per session to avoid spam
+                if len(pcm) != self.frame_size * 2:
+                    if not hasattr(self, "_frame_size_logged"):
+                        print(
+                            f"   ℹ️  Audio frame size varies: {len(pcm)} bytes (expected: {self.frame_size * 2})"
+                        )
+                        self._frame_size_logged = True
 
                 if not self.audio_queue.full():
                     self.audio_queue.put(pcm)
@@ -1140,13 +1168,33 @@ class PureMumbleServer:
         try:
             pcm = self.opus_decoder.decode(audio_data, self.frame_size)
             if pcm and len(pcm) > 0:
-                # Validate frame size
-                expected_bytes = self.frame_size * 2  # int16 = 2 bytes
-                if len(pcm) != expected_bytes:
-                    print(
-                        f"   ⚠️  Frame size mismatch: {len(pcm)} bytes, expected {expected_bytes}"
-                    )
+                # Validate frame size - accept variable Opus output sizes
+                # Opus can output 120-5760 samples (2.5ms to 60ms at 48kHz)
+                # At 48kHz mono with int16: 240 bytes (2.5ms) to 11520 bytes (60ms)
+                min_expected = 240  # 120 samples * 2 bytes (2.5ms at 48kHz mono)
+                max_expected = 11520  # 5760 samples * 2 bytes (60ms at 48kHz mono)
+
+                if len(pcm) < min_expected or len(pcm) > max_expected:
+                    # Silently reject obviously wrong sizes (corrupted data)
+                    # Track frame size issues without spamming console
+                    if not hasattr(self, "_frame_size_warning_count"):
+                        self._frame_size_warning_count = 0
+                    self._frame_size_warning_count += 1
+                    if self._frame_size_warning_count <= 3:
+                        print(
+                            f"   ⚠️  Frame size out of range: {len(pcm)} bytes (limit: {min_expected}-{max_expected})"
+                        )
+                    elif self._frame_size_warning_count == 4:
+                        print("   ⚠️  Frame size warnings suppressed (check decoder)")
                     return
+
+                # Log frame size normalization once per session to avoid spam
+                if len(pcm) != self.frame_size * 2:
+                    if not hasattr(self, "_frame_size_logged"):
+                        print(
+                            f"   ℹ️  Audio frame size varies: {len(pcm)} bytes (expected: {self.frame_size * 2})"
+                        )
+                        self._frame_size_logged = True
 
                 if not self.audio_queue.full():
                     self.audio_queue.put(pcm)
@@ -1209,7 +1257,7 @@ class PureMumbleServer:
                 channels=self.channels,
                 dtype="int16",
                 blocksize=buffer_size,
-                latency=None,
+                latency="high",  # High latency for more ALSA buffering
                 device=device,
             ) as stream:
                 if self.debug:
@@ -1221,31 +1269,128 @@ class PureMumbleServer:
                         f"   Virtual mic audio: {self.sample_rate}Hz, buffer={buffer_size} samples -> PhoneMic"
                     )
 
-                # Pre-buffer: collect a few packets before starting to prevent underruns
-                pre_buffer = []
-                pre_buffer_target = 3
+                # Improved buffering to prevent underruns
+                # Jitter buffer: holds packets to smooth out network variations
+                jitter_buffer = []
+                jitter_buffer_start = (
+                    20  # Packets needed to start playback (higher = more stable)
+                )
+                jitter_buffer_min = 3  # Packets needed to keep playing (hysteresis)
+                jitter_buffer_max = 30  # Maximum packets to prevent excessive latency
+                playback_started = False
+                underrun_count = 0
+                underrun_logged = False
+                last_audio = None
+                stopping = False  # Flag for graceful shutdown
 
                 while self.running:
                     try:
-                        # Get audio from queue
-                        pcm = self.audio_queue.get(timeout=0.5)
+                        # Check if we're stopping or have no connected clients
+                        connected_users = sum(
+                            1 for u in self.users.values() if u.connected
+                        )
+                        if connected_users == 0 and playback_started:
+                            # Client disconnected, stop gracefully without underrun warnings
+                            stopping = True
+                            playback_started = False
+                            jitter_buffer.clear()
+                            underrun_count = 0
+                            underrun_logged = False
+                            continue
+
+                        # Get audio from queue (longer timeout for better tolerance)
+                        pcm = self.audio_queue.get(timeout=0.3)
 
                         # Convert to numpy array
                         audio = np.frombuffer(pcm, dtype=np.int16)
 
                         if len(audio) > 0:
-                            if len(pre_buffer) < pre_buffer_target:
-                                pre_buffer.append(audio)
-                                if len(pre_buffer) >= pre_buffer_target:
-                                    print(f"   🎵 Audio playback started")
-                            else:
-                                # Write to output
-                                stream.write(audio)
+                            # Store for underrun recovery
+                            last_audio = audio
+
+                            # Add to jitter buffer
+                            jitter_buffer.append(audio)
+
+                            # Limit buffer size to prevent excessive latency
+                            if len(jitter_buffer) > jitter_buffer_max:
+                                # Drop oldest packets to maintain target latency
+                                dropped = len(jitter_buffer) - jitter_buffer_start
+                                jitter_buffer = jitter_buffer[dropped:]
+                                if not underrun_logged:
+                                    print(
+                                        f"   ⚠️  Jitter buffer overflow, dropped {dropped} packets"
+                                    )
+
+                            # Start playback once we have enough buffered (hysteresis)
+                            if (
+                                not playback_started
+                                and len(jitter_buffer) >= jitter_buffer_start
+                            ):
+                                playback_started = True
+                                print(
+                                    f"   🎵 Audio playback started (buffer: {len(jitter_buffer)} packets)"
+                                )
+                                underrun_count = 0
+                                underrun_logged = False
+
+                            # Play audio if we're started
+                            if playback_started:
+                                # Play one frame from buffer
+                                frame = jitter_buffer.pop(0)
+                                stream.write(frame)
 
                     except queue.Empty:
-                        # Don't burst all pre-buffered frames - let normal playback continue
-                        # The pre_buffer is only for initial startup, not for draining
-                        pass
+                        if playback_started:
+                            # Check if we have buffered audio to play
+                            if len(jitter_buffer) > 0:
+                                # Play from buffer
+                                frame = jitter_buffer.pop(0)
+                                stream.write(frame)
+                                # Reset underrun count on successful playback
+                                if underrun_count > 0:
+                                    underrun_count = max(0, underrun_count - 1)
+                            else:
+                                # Check if we're stopping or no clients - skip underrun warnings
+                                connected_users = sum(
+                                    1 for u in self.users.values() if u.connected
+                                )
+                                if stopping or connected_users == 0:
+                                    # Graceful shutdown - no warnings
+                                    playback_started = False
+                                    underrun_count = 0
+                                    underrun_logged = False
+                                    last_audio = None
+                                    stopping = False
+                                    continue
+
+                                # Underrun: no audio available
+                                underrun_count += 1
+                                if not underrun_logged and underrun_count == 1:
+                                    print(f"   ⚠️  Audio underrun detected")
+                                    underrun_logged = True
+
+                                # Try to recover: insert silence or repeat last frame
+                                if last_audio is not None and underrun_count < 5:
+                                    # Repeat last frame for short gaps (up to 100ms)
+                                    stream.write(last_audio)
+                                else:
+                                    # Insert silence for longer gaps
+                                    silence = np.zeros(buffer_size, dtype=np.int16)
+                                    stream.write(silence)
+
+                                # Reset playback only if underrun persists (hysteresis)
+                                # Must drop below minimum buffer threshold for reset
+                                if (
+                                    underrun_count > 5
+                                ):  # ~1.5s of continuous underrun (faster reset)
+                                    if len(jitter_buffer) < jitter_buffer_min:
+                                        print(
+                                            f"   🔄 Resetting playback buffer (underrun: {underrun_count})"
+                                        )
+                                        playback_started = False
+                                        underrun_count = 0
+                                        underrun_logged = False
+                                        last_audio = None
                     except Exception as e:
                         print(f"Audio write error: {e}")
 
