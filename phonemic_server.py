@@ -774,14 +774,20 @@ class PureMumbleServer:
         # 3. Channel states
         self._send_channel_state(sock)
 
-        # 4. UserState MUST come before ServerSync
+        # 4. PermissionQuery - CRITICAL: Must come before UserState
+        self._send_permission_query(sock)
+
+        # 5. UserState for connecting user
         self._send_user_state(sock, user)
 
-        # 5. ServerSync signals end of sync
+        # 6. ServerSync signals end of sync
         self._send_server_sync(sock, user)
 
-        # 6. ServerConfig
+        # 7. ServerConfig
         self._send_server_config(sock)
+
+        # 8. SuggestConfig (optional)
+        self._send_suggest_config(sock)
 
     def _send_server_sync(self, sock: socket.socket, user: User):
         """Send server sync with proper protobuf"""
@@ -884,6 +890,29 @@ class PureMumbleServer:
 
         self._send_message(sock, MESSAGE_TYPES["ServerConfig"], payload)
         print(f"   ✓ ServerConfig sent")
+
+    def _send_permission_query(self, sock: socket.socket):
+        """Send permission query response"""
+        # PermissionQuery fields:
+        # 1: channel_id (uint32)
+        # 2: permissions (uint64)
+        # 3: flush (bool)
+
+        payload = make_protobuf_varint(1, 0)  # channel_id = 0 (Root)
+        payload += make_protobuf_varint(2, 0xF8FF)  # Full permissions
+        payload += make_protobuf_varint(3, 1)  # flush = true
+
+        self._send_message(sock, MESSAGE_TYPES["PermissionQuery"], payload)
+        print(f"   ✓ PermissionQuery sent")
+
+    def _send_suggest_config(self, sock: socket.socket):
+        """Send suggested configuration"""
+        payload = make_protobuf_varint(1, (1 << 16) | (5 << 8) | 0)  # version 1.5.0
+        payload += make_protobuf_varint(2, 0)  # positional = false
+        payload += make_protobuf_varint(3, 0)  # push_to_talk = false
+
+        self._send_message(sock, MESSAGE_TYPES["SuggestConfig"], payload)
+        print(f"   ✓ SuggestConfig sent")
 
     def _handle_ping(self, sock: socket.socket, payload: bytes):
         """Handle ping - must respond to keep connection alive"""
@@ -1126,6 +1155,37 @@ class PureMumbleServer:
         except:
             pass
 
+    def _find_virtual_mic_device(self):
+        """Find the virtual microphone device index"""
+        try:
+            devices = sd.query_devices()
+
+            # Look for devices matching our virtual mic
+            for i, device in enumerate(devices):
+                name = device["name"].lower()
+                if any(
+                    pattern in name
+                    for pattern in ["phonemic", "phone", "mic", "virtual", "null"]
+                ):
+                    if device["max_output_channels"] > 0:
+                        print(f"   Found virtual mic device: {i} - {device['name']}")
+                        return i
+
+            # Fallback: use pulse device
+            for i, device in enumerate(devices):
+                if (
+                    "pulse" in device["name"].lower()
+                    and device["max_output_channels"] > 0
+                ):
+                    print(f"   Using PulseAudio device: {i} - {device['name']}")
+                    return i
+
+            print("   ⚠️ Virtual mic not found, using default output")
+            return None
+        except Exception as e:
+            print(f"   ⚠️ Device detection error: {e}")
+            return None
+
     def _audio_output_loop(self):
         """Output audio to virtual mic (or speakers in debug mode)"""
         if not AUDIO_AVAILABLE or not self.opus_decoder:
@@ -1138,20 +1198,18 @@ class PureMumbleServer:
 
             # Determine output device
             if self.debug:
-                # Debug mode: output to speakers for testing
                 print("🔊 Debug mode: Audio output to speakers")
-                device = None  # Default device (speakers)
+                device = None
             else:
-                # Normal mode: output to virtual microphone
-                print("🎤 Audio output to virtual microphone 'PhoneMic'")
-                device = "PhoneMic"  # Virtual microphone device
+                print("🎤 Audio output to virtual microphone")
+                device = self._find_virtual_mic_device()
 
             with sd.OutputStream(
                 samplerate=self.sample_rate,
                 channels=self.channels,
                 dtype="int16",
                 blocksize=buffer_size,
-                latency=None,  # Use default for stability
+                latency=None,
                 device=device,
             ) as stream:
                 if self.debug:
