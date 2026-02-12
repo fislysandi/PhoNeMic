@@ -304,6 +304,75 @@ class PureMumbleServer:
         # Callbacks
         self.on_audio: Optional[Callable[[bytes], None]] = None
 
+    def _cleanup_existing_processes(self):
+        """Kill any existing processes using our port"""
+        import subprocess
+        import os
+        import signal
+
+        print("🧹 Cleaning up existing processes...")
+
+        # Find processes using our port
+        try:
+            # Use lsof to find processes using the port
+            result = subprocess.run(
+                ["lsof", "-t", "-i", f":{self.port}"], capture_output=True, text=True
+            )
+
+            if result.returncode == 0 and result.stdout.strip():
+                pids = result.stdout.strip().split("\n")
+                print(f"   Found {len(pids)} process(es) using port {self.port}")
+
+                for pid_str in pids:
+                    try:
+                        pid = int(pid_str)
+                        # Don't kill ourselves
+                        if pid != os.getpid():
+                            print(f"   Killing process {pid}")
+                            os.kill(pid, signal.SIGTERM)
+                    except (ValueError, ProcessLookupError):
+                        pass
+
+                # Wait a moment for processes to die
+                import time
+
+                time.sleep(1)
+
+                # Force kill any remaining
+                result = subprocess.run(
+                    ["lsof", "-t", "-i", f":{self.port}"],
+                    capture_output=True,
+                    text=True,
+                )
+                if result.returncode == 0 and result.stdout.strip():
+                    for pid_str in result.stdout.strip().split("\n"):
+                        try:
+                            pid = int(pid_str)
+                            if pid != os.getpid():
+                                print(f"   Force killing process {pid}")
+                                os.kill(pid, signal.SIGKILL)
+                        except (ValueError, ProcessLookupError):
+                            pass
+                    time.sleep(0.5)
+
+                print("   ✓ Cleanup complete")
+            else:
+                print("   ✓ No existing processes found")
+
+        except FileNotFoundError:
+            # lsof not available, try alternative method
+            print("   ⚠️  lsof not available, trying alternative cleanup...")
+            try:
+                # Try using fuser
+                subprocess.run(
+                    ["fuser", "-k", f"{self.port}/tcp"],
+                    capture_output=True,
+                    check=False,
+                )
+                print("   ✓ Cleanup complete")
+            except FileNotFoundError:
+                print("   ⚠️  Cannot clean up automatically, please ensure port is free")
+
     def _setup_ssl(self) -> bool:
         """Setup SSL/TLS context and certificates"""
         # Create certificate directory
@@ -336,6 +405,9 @@ class PureMumbleServer:
     def start(self):
         """Start the Mumble server"""
         print(f"🚀 Starting Pure Python Mumble Server on {self.host}:{self.port}")
+
+        # Clean up any existing processes using our port
+        self._cleanup_existing_processes()
 
         self.running = True
 
