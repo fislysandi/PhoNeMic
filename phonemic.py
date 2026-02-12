@@ -221,6 +221,8 @@ class PhoneMicServer:
         self.running = False
         self.server_process = None
         self.temp_dir = Path(tempfile.gettempdir()) / "phonemic"
+        self.sink_id: Optional[str] = None
+        self.source_id: Optional[str] = None
 
     def get_tailscale_info(self) -> Optional[Dict[str, Optional[str]]]:
         """Get Tailscale network information"""
@@ -286,9 +288,52 @@ class PhoneMicServer:
 
         return ips
 
+    def cleanup_existing_virtual_mics(self):
+        """Clean up any existing PhoneMic virtual microphones"""
+        log_step("Cleaning up existing virtual microphones")
+
+        if not shutil.which("pactl"):
+            return
+
+        try:
+            # List all loaded modules
+            result = subprocess.run(
+                ["pactl", "list", "modules"], capture_output=True, text=True
+            )
+
+            if result.returncode != 0:
+                return
+
+            # Find and unload phonemic-related modules
+            modules_output = result.stdout
+            lines = modules_output.split("\n")
+
+            current_module = None
+            for line in lines:
+                # Module number line
+                if line.startswith("Module #"):
+                    current_module = line.split("#")[1].strip()
+                # Check if this module is for phonemic
+                elif "phonemic" in line.lower() and current_module:
+                    try:
+                        subprocess.run(
+                            ["pactl", "unload-module", current_module],
+                            capture_output=True,
+                        )
+                        log_success(f"Unloaded existing module {current_module}")
+                    except:
+                        pass
+                    current_module = None
+
+        except Exception as e:
+            log_warning(f"Cleanup warning: {e}")
+
     def setup_virtual_mic(self) -> bool:
         """Setup virtual microphone using PipeWire or PulseAudio"""
         log_step("Setting up virtual microphone")
+
+        # Clean up any existing virtual mics first
+        self.cleanup_existing_virtual_mics()
 
         # Check for PipeWire/PulseAudio
         if shutil.which("pactl"):
@@ -307,11 +352,11 @@ class PhoneMicServer:
                 )
 
                 if result.returncode == 0:
-                    sink_id = result.stdout.strip()
-                    log_success(f"Virtual sink created (ID: {sink_id})")
+                    self.sink_id = result.stdout.strip()
+                    log_success(f"Virtual sink created (ID: {self.sink_id})")
 
                     # Create remap source for microphone
-                    subprocess.run(
+                    result2 = subprocess.run(
                         [
                             "pactl",
                             "load-module",
@@ -321,7 +366,11 @@ class PhoneMicServer:
                             "source_properties=device.description=PhoneMic_Virtual_Microphone",
                         ],
                         capture_output=True,
+                        text=True,
                     )
+
+                    if result2.returncode == 0:
+                        self.source_id = result2.stdout.strip()
 
                     log_success("Virtual microphone ready")
                     return True
@@ -430,16 +479,27 @@ class PhoneMicServer:
         """Stop PhoneMic"""
         log_step("Stopping PhoneMic")
 
-        # Cleanup virtual mic
-        try:
-            subprocess.run(
-                ["pactl", "unload-module", "module-null-sink"], capture_output=True
-            )
-            subprocess.run(
-                ["pactl", "unload-module", "module-remap-source"], capture_output=True
-            )
-        except:
-            pass
+        # Cleanup virtual mic using stored IDs
+        if shutil.which("pactl"):
+            try:
+                # Unload the specific modules we created
+                if self.source_id:
+                    subprocess.run(
+                        ["pactl", "unload-module", self.source_id], capture_output=True
+                    )
+                    log_success(f"Unloaded source module {self.source_id}")
+
+                if self.sink_id:
+                    subprocess.run(
+                        ["pactl", "unload-module", self.sink_id], capture_output=True
+                    )
+                    log_success(f"Unloaded sink module {self.sink_id}")
+
+                # Also do a general cleanup to catch any orphans
+                self.cleanup_existing_virtual_mics()
+
+            except Exception as e:
+                log_warning(f"Cleanup warning: {e}")
 
         log_success("PhoneMic stopped")
 
