@@ -50,6 +50,17 @@ except ImportError:
     CRYPTO_AVAILABLE = False
     print("⚠️  Warning: pycryptodome not available. Running without encryption support.")
 
+# Try to import cryptography for OCB-AES support
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESOCB3
+
+    OCB_AVAILABLE = True
+except ImportError:
+    OCB_AVAILABLE = False
+    print(
+        "⚠️  Warning: cryptography library not available. OCB-AES decryption disabled."
+    )
+
 try:
     import opuslib
 
@@ -248,6 +259,8 @@ class User:
     cipher: Optional[Any] = None
     decrypt_key: Optional[bytes] = None
     decrypt_nonce: bytes = field(default_factory=lambda: b"\x00" * 16)
+    server_nonce: Optional[bytes] = None
+    client_nonce: Optional[bytes] = None
     packet_count: int = 0
     last_ping: float = field(default_factory=time.time)
     connected: bool = False
@@ -923,36 +936,39 @@ class PureMumbleServer:
             return
 
         try:
-            opus_data = payload
+            # Parse sequence number from beginning of payload
+            # Mumble UDP tunnel format: [varint session] [varint sequence] [encrypted audio]
+            pos = 0
 
-            # Try to decrypt if we have keys
-            if CRYPTO_AVAILABLE and user.decrypt_key and user.cipher:
-                try:
-                    # Mumble uses OCB-AES mode, but we'll try simple ECB as fallback
-                    # The actual decryption is more complex in real Mumble
-                    decrypted = user.cipher.decrypt(opus_data)
-                    if decrypted:
-                        opus_data = decrypted
-                except:
-                    # Decryption failed, try decoding as-is (might be unencrypted)
-                    pass
+            # Parse session ID (skip it since we know the user)
+            session, pos = decode_varint(payload, pos)
 
-            # Decode Opus - try different frame sizes
+            # Parse sequence number
+            seq, pos = decode_varint(payload, pos)
+
+            # Rest is encrypted audio
+            encrypted_audio = payload[pos:]
+
+            # Try to decrypt
+            audio_data = self._decrypt_audio(user, encrypted_audio, seq)
+
+            if audio_data is None:
+                # Decryption failed, try raw (might be unencrypted)
+                audio_data = encrypted_audio
+
+            # Decode Opus
             pcm = None
             for frame_size in [self.frame_size, 960, 480, 1920]:
                 try:
-                    pcm = self.opus_decoder.decode(opus_data, frame_size)
+                    pcm = self.opus_decoder.decode(audio_data, frame_size)
                     if pcm and len(pcm) > 0:
                         break
                 except:
                     continue
 
             if pcm and len(pcm) > 0:
-                # Add to audio queue
                 if not self.audio_queue.full():
                     self.audio_queue.put(pcm)
-
-                # Call callback if set
                 if self.on_audio:
                     self.on_audio(pcm)
 
@@ -967,27 +983,57 @@ class PureMumbleServer:
 
         print(f"   🔐 Setting up encryption...")
 
-        # Use 16-byte key for AES-128 (not 32 bytes!)
+        # Generate 16-byte key for AES-128 (OCB mode)
         key = get_random_bytes(16)
         user.decrypt_key = key
 
-        # Generate proper 16-byte nonces
+        # Generate 16-byte nonces for OCB mode
         server_nonce = get_random_bytes(16)
         client_nonce = get_random_bytes(16)
 
+        # Store nonces for decryption
+        user.server_nonce = server_nonce
+        user.client_nonce = client_nonce
+
         # Send CryptSetup message
-        # Field 1: key (16 bytes for AES-128)
-        # Field 2: client_nonce (16 bytes)
-        # Field 3: server_nonce (16 bytes)
+        # Field 1: key (16 bytes)
+        # Field 2: client_nonce (16 bytes) - client uses this to decrypt
+        # Field 3: server_nonce (16 bytes) - server uses this to decrypt
         crypt_payload = make_protobuf_bytes(1, key)
         crypt_payload += make_protobuf_bytes(2, client_nonce)
         crypt_payload += make_protobuf_bytes(3, server_nonce)
 
         self._send_message(sock, MESSAGE_TYPES["CryptSetup"], crypt_payload)
-        print(f"   ✓ CryptSetup sent")
+        print(
+            f"   ✓ CryptSetup sent (key: {len(key)} bytes, nonces: {len(server_nonce)} bytes)"
+        )
 
-        # Note: We still need OCB-AES128 implementation for decryption
-        # For now, we'll try to handle unencrypted audio as fallback
+    def _decrypt_audio(
+        self, user: User, encrypted_data: bytes, sequence: int
+    ) -> Optional[bytes]:
+        """Decrypt audio using OCB-AES128"""
+        if not OCB_AVAILABLE or not user.decrypt_key or not user.server_nonce:
+            return None
+
+        try:
+            # Create OCB cipher with the key
+            cipher = AESOCB3(user.decrypt_key)
+
+            # Create nonce by XORing server_nonce with sequence number
+            # Mumble uses the nonce as: server_nonce ^ sequence
+            nonce = bytearray(user.server_nonce)
+            seq_bytes = sequence.to_bytes(16, "big")
+            for i in range(16):
+                nonce[i] ^= seq_bytes[i]
+
+            # Try to decrypt
+            # OCB3 decrypt takes: nonce, data, associated_data (optional)
+            decrypted = cipher.decrypt(bytes(nonce), encrypted_data, None)
+            return decrypted
+
+        except Exception as e:
+            # Decryption failed
+            return None
 
     def _udp_listener_thread(self):
         """Listen for UDP audio packets"""
@@ -1016,7 +1062,6 @@ class PureMumbleServer:
         # Parse header
         header = data[0]
         packet_type = (header >> 5) & 0x07  # Top 3 bits
-        target = header & 0x1F  # Bottom 5 bits
 
         if packet_type == 1:  # Ping packet
             return
@@ -1038,19 +1083,16 @@ class PureMumbleServer:
         except:
             return
 
-        # Remaining data is audio (encrypted or not)
-        audio_data = data[pos:]
+        # Get encrypted audio
+        encrypted_audio = data[pos:]
 
-        # Try to decrypt if we have keys
-        if CRYPTO_AVAILABLE and user.decrypt_key:
-            try:
-                # TODO: Implement proper OCB-AES128 decryption
-                # For now, try without decryption (may work if client sends unencrypted)
-                pass
-            except:
-                pass
+        # Decrypt
+        audio_data = self._decrypt_audio(user, encrypted_audio, seq)
+        if audio_data is None:
+            # Failed to decrypt, try raw
+            audio_data = encrypted_audio
 
-        # Try to decode Opus
+        # Decode and play
         try:
             pcm = self.opus_decoder.decode(audio_data, self.frame_size)
             if pcm and len(pcm) > 0:
@@ -1058,8 +1100,7 @@ class PureMumbleServer:
                     self.audio_queue.put(pcm)
                 if self.on_audio:
                     self.on_audio(pcm)
-        except Exception as e:
-            # Decoding failed, probably encrypted
+        except:
             pass
 
     def _audio_output_loop(self):
