@@ -566,7 +566,8 @@ class PureMumbleServer:
         elif msg_type == MESSAGE_TYPES["UDPTunnel"]:
             self._handle_udp_tunnel(user, payload)
         elif msg_type == MESSAGE_TYPES["CryptSetup"]:
-            self._handle_crypt_setup(sock, user, payload)
+            # Client may send CryptSetup acknowledgment, ignore it
+            pass
 
     def _handle_authenticate(self, sock: socket.socket, user: User, payload: bytes):
         """Handle authentication with proper protobuf parsing"""
@@ -624,6 +625,10 @@ class PureMumbleServer:
         self._send_codec_version(sock)
         self._send_channel_state(sock)
         self._send_user_state(sock, user)
+
+        # Send CryptSetup to enable UDP audio
+        # This is critical - without it, the client won't send audio
+        self._send_crypt_setup(sock, user)
 
     def _send_server_sync(self, sock: socket.socket, user: User):
         """Send server sync with proper protobuf"""
@@ -758,24 +763,34 @@ class PureMumbleServer:
             # Ignore decode errors
             pass
 
-    def _handle_crypt_setup(self, sock: socket.socket, user: User, payload: bytes):
-        """Handle crypto setup"""
+    def _send_crypt_setup(self, sock: socket.socket, user: User):
+        """Send crypto setup to enable UDP audio"""
         if not CRYPTO_AVAILABLE:
             return
 
-        # Generate random AES key
+        print(f"   🔐 Setting up encryption...")
+
+        # Generate random AES key (32 bytes for AES-256)
         key = get_random_bytes(32)
         user.decrypt_key = key
 
-        # Create cipher for potential use
+        # Create cipher for decryption (we'll receive encrypted audio)
         try:
             user.cipher = AES.new(key, AES.MODE_ECB)
         except:
             pass
 
-        # Send key to client
-        crypt_payload = b"\x0a" + bytes([len(key)]) + key  # key field
+        # Send CryptSetup message with proper protobuf format
+        # Field 1: key (bytes) - the AES key for UDP encryption
+        # Field 2: server_nonce (bytes) - nonce for OCB mode (optional)
+        # Field 3: client_nonce (bytes) - nonce for OCB mode (optional)
+        crypt_payload = make_protobuf_bytes(1, key)
+        # Add empty nonces for OCB mode (optional but some clients expect them)
+        crypt_payload += make_protobuf_bytes(2, b"")  # server_nonce
+        crypt_payload += make_protobuf_bytes(3, b"")  # client_nonce
+
         self._send_message(sock, MESSAGE_TYPES["CryptSetup"], crypt_payload)
+        print(f"   ✓ CryptSetup sent")
 
     def _udp_listener_thread(self):
         """Listen for UDP audio packets"""
