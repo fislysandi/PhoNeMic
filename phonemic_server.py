@@ -625,15 +625,39 @@ class PureMumbleServer:
         # 2: release (string)
         # 3: os (string)
         # 4: os_version (string)
+        # 5: version_v2 (uint64) - NEW: required field
 
-        version_num = (1 << 16) | (5 << 8) | 0  # 1.5.0
+        version_v1 = (1 << 16) | (5 << 8) | 0  # 1.5.0
+        version_v2 = (1 << 48) | (5 << 32) | (0 << 16)  # version_v2 format
 
-        payload = make_protobuf_varint(1, version_num)
-        payload += make_protobuf_string(2, "PhoneMic")
+        payload = make_protobuf_varint(1, version_v1)
+        payload += make_protobuf_string(2, "PhoneMic Server 1.0")
         payload += make_protobuf_string(3, "Linux")
-        payload += make_protobuf_string(4, "Python")
+        payload += make_protobuf_string(4, "Python 3.x")
+        payload += make_protobuf_varint(5, version_v2)  # Add version_v2
 
         self._send_message(sock, MESSAGE_TYPES["Version"], payload)
+
+    def _handle_permission_query(self, sock: socket.socket, payload: bytes):
+        """Handle PermissionQuery and respond with permissions"""
+        # Parse channel_id from payload
+        channel_id = 0
+        pos = 0
+        while pos < len(payload):
+            tag = payload[pos]
+            pos += 1
+            field_num = tag >> 3
+            wire_type = tag & 0x07
+
+            if wire_type == 0:  # Varint
+                value, pos = decode_varint(payload, pos)
+                if field_num == 1:
+                    channel_id = value
+
+        # Send PermissionQuery response
+        perm_payload = make_protobuf_varint(1, channel_id)
+        perm_payload += make_protobuf_varint(2, 0xF8FF)  # Full permissions
+        self._send_message(sock, MESSAGE_TYPES["PermissionQuery"], perm_payload)
 
     def _handle_message(
         self, sock: socket.socket, user: User, msg_type: int, payload: bytes
@@ -658,8 +682,8 @@ class PureMumbleServer:
             # Client querying channel state, ignore
             pass
         elif msg_type == MESSAGE_TYPES["PermissionQuery"]:
-            # Client querying permissions, send empty response
-            pass
+            # Client querying permissions, send response with full permissions
+            self._handle_permission_query(sock, payload)
         elif msg_type == MESSAGE_TYPES["RequestBlob"]:
             # Client requesting blob data, ignore
             pass
@@ -717,20 +741,26 @@ class PureMumbleServer:
             print(f"   ⚠️ Error parsing auth: {e}")
             user.name = f"user_{user.session_id}"
 
+        # CORRECT order per protocol spec:
         user.connected = True
         print(f"✅ User authenticated: {user.name}")
 
-        # Send all the state messages
-        self._send_server_sync(sock, user)
-        self._send_codec_version(sock)
-        self._send_channel_state(sock)
-        self._send_user_state(sock, user)
-
-        # Send CryptSetup to enable UDP audio
-        # This is critical - without it, the client won't send audio
+        # 1. CryptSetup first (enables UDP)
         self._send_crypt_setup(sock, user)
 
-        # Send ServerConfig - tells client server settings
+        # 2. Codec version
+        self._send_codec_version(sock)
+
+        # 3. Channel states
+        self._send_channel_state(sock)
+
+        # 4. UserState MUST come before ServerSync
+        self._send_user_state(sock, user)
+
+        # 5. ServerSync signals end of sync
+        self._send_server_sync(sock, user)
+
+        # 6. ServerConfig
         self._send_server_config(sock)
 
     def _send_server_sync(self, sock: socket.socket, user: User):
@@ -739,11 +769,13 @@ class PureMumbleServer:
         # 1: session (uint32)
         # 2: max_bandwidth (uint32)
         # 3: welcome_text (string)
-        # 4: permissions (uint64) - optional
+        # 4: permissions (uint64) - REQUIRED! Fixes "null" error
 
         payload = make_protobuf_varint(1, user.session_id)
         payload += make_protobuf_varint(2, 128000)  # 128kbps max bandwidth
         payload += make_protobuf_string(3, "Welcome to PhoneMic!")
+        # ADD THIS LINE - permissions field (required!)
+        payload += make_protobuf_varint(4, 0xF8FF)  # Full permissions
 
         self._send_message(sock, MESSAGE_TYPES["ServerSync"], payload)
 
@@ -755,12 +787,11 @@ class PureMumbleServer:
         # 3: prefer_alpha (bool)
         # 4: opus (bool) - Opus supported
 
-        payload = make_protobuf_varint(
-            1, -2147483637
-        )  # Celt (legacy, negative means disabled)
-        payload += make_protobuf_varint(2, -2147483632)  # Celt (legacy)
+        # Use 0 to disable CELT (not negative numbers!)
+        payload = make_protobuf_varint(1, 0)  # alpha = 0 (disabled)
+        payload += make_protobuf_varint(2, 0)  # beta = 0 (disabled)
         payload += make_protobuf_varint(3, 0)  # prefer_alpha = false
-        payload += make_protobuf_varint(4, 1)  # opus = true (Opus supported)
+        payload += make_protobuf_varint(4, 1)  # opus = true
 
         self._send_message(sock, MESSAGE_TYPES["CodecVersion"], payload)
 
@@ -936,27 +967,27 @@ class PureMumbleServer:
 
         print(f"   🔐 Setting up encryption...")
 
-        # Generate random AES key (32 bytes for AES-256)
-        key = get_random_bytes(32)
+        # Use 16-byte key for AES-128 (not 32 bytes!)
+        key = get_random_bytes(16)
         user.decrypt_key = key
 
-        # Create cipher for decryption (we'll receive encrypted audio)
-        try:
-            user.cipher = AES.new(key, AES.MODE_ECB)
-        except:
-            pass
+        # Generate proper 16-byte nonces
+        server_nonce = get_random_bytes(16)
+        client_nonce = get_random_bytes(16)
 
-        # Send CryptSetup message with proper protobuf format
-        # Field 1: key (bytes) - the AES key for UDP encryption
-        # Field 2: server_nonce (bytes) - nonce for OCB mode (optional)
-        # Field 3: client_nonce (bytes) - nonce for OCB mode (optional)
+        # Send CryptSetup message
+        # Field 1: key (16 bytes for AES-128)
+        # Field 2: client_nonce (16 bytes)
+        # Field 3: server_nonce (16 bytes)
         crypt_payload = make_protobuf_bytes(1, key)
-        # Add empty nonces for OCB mode (optional but some clients expect them)
-        crypt_payload += make_protobuf_bytes(2, b"")  # server_nonce
-        crypt_payload += make_protobuf_bytes(3, b"")  # client_nonce
+        crypt_payload += make_protobuf_bytes(2, client_nonce)
+        crypt_payload += make_protobuf_bytes(3, server_nonce)
 
         self._send_message(sock, MESSAGE_TYPES["CryptSetup"], crypt_payload)
         print(f"   ✓ CryptSetup sent")
+
+        # Note: We still need OCB-AES128 implementation for decryption
+        # For now, we'll try to handle unencrypted audio as fallback
 
     def _udp_listener_thread(self):
         """Listen for UDP audio packets"""
@@ -982,66 +1013,54 @@ class PureMumbleServer:
         if not self.opus_decoder or len(data) < 4:
             return
 
-        print(f"   🎵 UDP packet from {addr}: {len(data)} bytes")
+        # Parse header
+        header = data[0]
+        packet_type = (header >> 5) & 0x07  # Top 3 bits
+        target = header & 0x1F  # Bottom 5 bits
 
-        # UDP packet format from Mumble:
-        # First byte: packet type and flags
-        # Remaining: encrypted Opus data
-
-        # First byte contains: packet type (3 bits) + target (5 bits)
-        # Type 0 = voice, Type 1 = ping
-        packet_type = (data[0] >> 5) & 0x07
-
-        if packet_type == 1:
-            print(f"   📡 UDP Ping received")
+        if packet_type == 1:  # Ping packet
             return
 
-        # Find user by address (simplified - would need proper session tracking)
-        for user in self.users.values():
-            if not user.connected:
-                continue
+        # Parse session ID (varint)
+        try:
+            session, pos = decode_varint(data, 1)
+        except:
+            return
 
+        # Find user by session ID
+        user = self.users.get(session)
+        if not user or not user.connected:
+            return
+
+        # Parse sequence number (varint)
+        try:
+            seq, pos = decode_varint(data, pos)
+        except:
+            return
+
+        # Remaining data is audio (encrypted or not)
+        audio_data = data[pos:]
+
+        # Try to decrypt if we have keys
+        if CRYPTO_AVAILABLE and user.decrypt_key:
             try:
-                opus_data = data[1:] if len(data) > 1 else data
+                # TODO: Implement proper OCB-AES128 decryption
+                # For now, try without decryption (may work if client sends unencrypted)
+                pass
+            except:
+                pass
 
-                # Try to decrypt if we have keys
-                if CRYPTO_AVAILABLE and user.decrypt_key and user.cipher:
-                    try:
-                        # Try ECB decryption (simplified)
-                        decrypted = user.cipher.decrypt(
-                            opus_data[:32]
-                        )  # AES block size
-                        if decrypted:
-                            opus_data = decrypted + opus_data[32:]
-                            print(f"   🔓 Decrypted UDP audio")
-                    except:
-                        pass
-
-                # Decode Opus
-                pcm = None
-                for frame_size in [self.frame_size, 960, 480, 1920]:
-                    try:
-                        pcm = self.opus_decoder.decode(opus_data, frame_size)
-                        if pcm and len(pcm) > 0:
-                            print(f"   ✅ Decoded {len(pcm)} bytes PCM")
-                            break
-                    except Exception as e:
-                        continue
-
-                if pcm and len(pcm) > 0:
-                    # Add to queue
-                    if not self.audio_queue.full():
-                        self.audio_queue.put(pcm)
-
-                    # Call callback
-                    if self.on_audio:
-                        self.on_audio(pcm)
-
-                break  # Only process for one user
-
-            except Exception as e:
-                print(f"   ❌ UDP decode error: {e}")
-                continue
+        # Try to decode Opus
+        try:
+            pcm = self.opus_decoder.decode(audio_data, self.frame_size)
+            if pcm and len(pcm) > 0:
+                if not self.audio_queue.full():
+                    self.audio_queue.put(pcm)
+                if self.on_audio:
+                    self.on_audio(pcm)
+        except Exception as e:
+            # Decoding failed, probably encrypted
+            pass
 
     def _audio_output_loop(self):
         """Output audio to speakers/virtual mic"""
