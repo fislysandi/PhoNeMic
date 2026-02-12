@@ -715,8 +715,36 @@ class PureMumbleServer:
 
     def _handle_ping(self, sock: socket.socket, payload: bytes):
         """Handle ping - must respond to keep connection alive"""
-        # Echo back the ping to keep connection alive
-        self._send_message(sock, MESSAGE_TYPES["Ping"], payload)
+        # Parse ping to see what client is asking
+        try:
+            # Ping fields (protobuf):
+            # 1: timestamp (uint64) - unix timestamp
+            # 2: good (uint32) - good packets received
+            # 3: late (uint32) - late packets
+            # 4: lost (uint32) - lost packets
+            # 5: resync (uint32) - resync count
+
+            pos = 0
+            timestamp = 0
+
+            while pos < len(payload):
+                tag = payload[pos]
+                pos += 1
+                field_num = tag >> 3
+                wire_type = tag & 0x07
+
+                if wire_type == 0:  # Varint
+                    value, pos = decode_varint(payload, pos)
+                    if field_num == 1:
+                        timestamp = value
+
+            # Send pong with same timestamp
+            pong_payload = make_protobuf_varint(1, timestamp)
+            self._send_message(sock, MESSAGE_TYPES["Ping"], pong_payload)
+
+        except Exception as e:
+            # Fallback: echo back original
+            self._send_message(sock, MESSAGE_TYPES["Ping"], payload)
 
     def _handle_udp_tunnel(self, user: User, payload: bytes):
         """Handle UDP tunnel (audio data)"""
@@ -816,9 +844,19 @@ class PureMumbleServer:
         if not self.opus_decoder or len(data) < 4:
             return
 
+        print(f"   🎵 UDP packet from {addr}: {len(data)} bytes")
+
         # UDP packet format from Mumble:
         # First byte: packet type and flags
         # Remaining: encrypted Opus data
+
+        # First byte contains: packet type (3 bits) + target (5 bits)
+        # Type 0 = voice, Type 1 = ping
+        packet_type = (data[0] >> 5) & 0x07
+
+        if packet_type == 1:
+            print(f"   📡 UDP Ping received")
+            return
 
         # Find user by address (simplified - would need proper session tracking)
         for user in self.users.values():
@@ -826,27 +864,45 @@ class PureMumbleServer:
                 continue
 
             try:
-                # Try to decrypt if we have keys
-                if CRYPTO_AVAILABLE and user.decrypt_key:
-                    # Simplified decryption - real Mumble uses OCB-AES
-                    # For now, try to decode directly
-                    pass
-
-                # Decode Opus (skip header byte for now)
                 opus_data = data[1:] if len(data) > 1 else data
-                pcm = self.opus_decoder.decode(opus_data, self.frame_size)
 
-                # Add to queue
-                if not self.audio_queue.full():
-                    self.audio_queue.put(pcm)
+                # Try to decrypt if we have keys
+                if CRYPTO_AVAILABLE and user.decrypt_key and user.cipher:
+                    try:
+                        # Try ECB decryption (simplified)
+                        decrypted = user.cipher.decrypt(
+                            opus_data[:32]
+                        )  # AES block size
+                        if decrypted:
+                            opus_data = decrypted + opus_data[32:]
+                            print(f"   🔓 Decrypted UDP audio")
+                    except:
+                        pass
 
-                # Call callback
-                if self.on_audio:
-                    self.on_audio(pcm)
+                # Decode Opus
+                pcm = None
+                for frame_size in [self.frame_size, 960, 480, 1920]:
+                    try:
+                        pcm = self.opus_decoder.decode(opus_data, frame_size)
+                        if pcm and len(pcm) > 0:
+                            print(f"   ✅ Decoded {len(pcm)} bytes PCM")
+                            break
+                    except Exception as e:
+                        continue
+
+                if pcm and len(pcm) > 0:
+                    # Add to queue
+                    if not self.audio_queue.full():
+                        self.audio_queue.put(pcm)
+
+                    # Call callback
+                    if self.on_audio:
+                        self.on_audio(pcm)
 
                 break  # Only process for one user
 
-            except Exception:
+            except Exception as e:
+                print(f"   ❌ UDP decode error: {e}")
                 continue
 
     def _audio_output_loop(self):
