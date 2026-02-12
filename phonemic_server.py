@@ -271,10 +271,8 @@ class PureMumbleServer:
         # Audio settings
         self.sample_rate = 48000
         self.channels = 1
-        self.frame_duration = 20  # ms (Mumble uses 20ms frames)
-        self.frame_size = int(
-            self.sample_rate * self.frame_duration / 1000
-        )  # 960 samples
+        self.frame_duration = 10  # ms
+        self.frame_size = int(self.sample_rate * self.frame_duration / 1000)
 
         # Opus decoder
         self.opus_decoder = None
@@ -721,38 +719,19 @@ class PureMumbleServer:
             return
 
         try:
-            # UDPTunnel payload format:
-            # First byte: packet type (voice = 0)
-            # Next 2 bytes: session ID (if using tunnel)
-            # Remaining: Opus data (possibly encrypted)
+            # Decode Opus directly (no encryption for tunnel messages)
+            pcm = self.opus_decoder.decode(payload, self.frame_size)
 
-            # Try to decode - skip first byte if it looks like a header
-            opus_data = payload
-            if payload[0] == 0 and len(payload) > 3:
-                # Skip header byte (voice type)
-                opus_data = payload[1:]
+            # Add to audio queue
+            if not self.audio_queue.full():
+                self.audio_queue.put(pcm)
 
-            # Try decoding with different frame sizes
-            pcm = None
-            for frame_size in [self.frame_size, 480, 1920]:  # Try 20ms, 10ms, 40ms
-                try:
-                    pcm = self.opus_decoder.decode(opus_data, frame_size)
-                    if pcm and len(pcm) > 0:
-                        break
-                except:
-                    continue
-
-            if pcm and len(pcm) > 0:
-                # Add to audio queue
-                if not self.audio_queue.full():
-                    self.audio_queue.put(pcm)
-
-                # Call callback if set
-                if self.on_audio:
-                    self.on_audio(pcm)
+            # Call callback if set
+            if self.on_audio:
+                self.on_audio(pcm)
 
         except Exception as e:
-            # Silently ignore decode errors (common during setup)
+            # Ignore decode errors
             pass
 
     def _handle_crypt_setup(self, sock: socket.socket, user: User, payload: bytes):
@@ -840,26 +819,12 @@ class PureMumbleServer:
             return
 
         try:
-            # Use a larger buffer size for smoother playback
-            buffer_size = self.frame_size * 2  # 40ms buffer
-
             with sd.OutputStream(
                 samplerate=self.sample_rate,
                 channels=self.channels,
                 dtype="int16",
-                blocksize=buffer_size,
-                latency="low",  # Low latency for real-time
+                blocksize=self.frame_size,
             ) as stream:
-                print(f"   Sample rate: {self.sample_rate} Hz")
-                print(f"   Channels: {self.channels}")
-                print(
-                    f"   Buffer size: {buffer_size} samples ({buffer_size / self.sample_rate * 1000:.0f}ms)"
-                )
-
-                # Pre-buffer: collect some audio before starting playback
-                pre_buffer = []
-                pre_buffer_target = 5  # Collect 5 packets before playing
-
                 while self.running:
                     try:
                         # Get audio from queue
@@ -868,27 +833,14 @@ class PureMumbleServer:
                         # Convert to numpy array
                         audio = np.frombuffer(pcm, dtype=np.int16)
 
+                        # Write to output
                         if len(audio) > 0:
-                            if len(pre_buffer) < pre_buffer_target:
-                                # Still collecting pre-buffer
-                                pre_buffer.append(audio)
-                                if len(pre_buffer) >= pre_buffer_target:
-                                    print(f"   Pre-buffer full, starting playback")
-                                    # Write pre-buffer
-                                    for buf in pre_buffer:
-                                        stream.write(buf)
-                                    pre_buffer = []
-                            else:
-                                # Normal playback
-                                stream.write(audio)
+                            stream.write(audio)
 
                     except queue.Empty:
-                        # No audio available - write silence to prevent underrun
-                        silence = np.zeros(buffer_size, dtype=np.int16)
-                        stream.write(silence)
+                        continue
                     except Exception as e:
-                        if self.running:
-                            print(f"Audio write error: {e}")
+                        print(f"Audio write error: {e}")
 
         except Exception as e:
             print(f"❌ Audio output error: {e}")
