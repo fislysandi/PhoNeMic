@@ -298,7 +298,7 @@ class PureMumbleServer:
                 print(f"⚠️  Failed to create Opus decoder: {e}")
 
         # Audio output queue
-        self.audio_queue = queue.Queue(maxsize=20)
+        self.audio_queue = queue.Queue(maxsize=50)
 
         # Server socket
         self.server_socket: Optional[socket.socket] = None
@@ -967,6 +967,14 @@ class PureMumbleServer:
                     continue
 
             if pcm and len(pcm) > 0:
+                # Validate frame size
+                expected_bytes = self.frame_size * 2  # int16 = 2 bytes
+                if len(pcm) != expected_bytes:
+                    print(
+                        f"   ⚠️  Frame size mismatch: {len(pcm)} bytes, expected {expected_bytes}"
+                    )
+                    return
+
                 if not self.audio_queue.full():
                     self.audio_queue.put(pcm)
                 if self.on_audio:
@@ -1096,6 +1104,14 @@ class PureMumbleServer:
         try:
             pcm = self.opus_decoder.decode(audio_data, self.frame_size)
             if pcm and len(pcm) > 0:
+                # Validate frame size
+                expected_bytes = self.frame_size * 2  # int16 = 2 bytes
+                if len(pcm) != expected_bytes:
+                    print(
+                        f"   ⚠️  Frame size mismatch: {len(pcm)} bytes, expected {expected_bytes}"
+                    )
+                    return
+
                 if not self.audio_queue.full():
                     self.audio_queue.put(pcm)
                 if self.on_audio:
@@ -1112,15 +1128,15 @@ class PureMumbleServer:
             return
 
         try:
-            # Use a larger buffer for smoother playback (40ms = 2x frame size)
-            buffer_size = self.frame_size * 2
+            # Use frame_size buffer (20ms) - Opus outputs 960 samples per frame
+            buffer_size = self.frame_size  # 960 samples (20ms)
 
             with sd.OutputStream(
                 samplerate=self.sample_rate,
                 channels=self.channels,
                 dtype="int16",
                 blocksize=buffer_size,
-                latency="low",
+                latency=None,  # Use default for stability
             ) as stream:
                 print(
                     f"   Audio output: {self.sample_rate}Hz, buffer={buffer_size} samples"
@@ -1133,7 +1149,7 @@ class PureMumbleServer:
                 while self.running:
                     try:
                         # Get audio from queue
-                        pcm = self.audio_queue.get(timeout=0.1)
+                        pcm = self.audio_queue.get(timeout=0.5)
 
                         # Convert to numpy array
                         audio = np.frombuffer(pcm, dtype=np.int16)
@@ -1148,12 +1164,9 @@ class PureMumbleServer:
                                 stream.write(audio)
 
                     except queue.Empty:
-                        # If queue is empty and we have pre-buffer, play it
-                        if pre_buffer and len(pre_buffer) >= pre_buffer_target:
-                            for audio in pre_buffer:
-                                stream.write(audio)
-                            pre_buffer = []
-                        continue
+                        # Don't burst all pre-buffered frames - let normal playback continue
+                        # The pre_buffer is only for initial startup, not for draining
+                        pass
                     except Exception as e:
                         print(f"Audio write error: {e}")
 
