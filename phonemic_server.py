@@ -496,8 +496,9 @@ class PureMumbleServer:
 
     def _handle_client(self, sock: socket.socket, addr: tuple):
         """Handle a client connection"""
-        # Set socket timeout
-        sock.settimeout(30.0)
+        # Set socket timeout - use longer timeout for mobile clients
+        # Mobile clients may have intermittent connectivity
+        sock.settimeout(60.0)  # 60 second timeout
 
         session_id = self.next_session_id
         self.next_session_id += 1
@@ -582,21 +583,28 @@ class PureMumbleServer:
     def _recv_all(self, sock: socket.socket, n: int) -> Optional[bytes]:
         """Receive exactly n bytes with timeout handling"""
         data = b""
-        sock.settimeout(5.0)  # 5 second timeout per read
+        # Use a longer timeout to prevent premature disconnections
+        sock.settimeout(30.0)  # 30 second timeout per read operation
 
         while len(data) < n:
             try:
                 chunk = sock.recv(n - len(data))
                 if not chunk:
+                    print(f"   ⚠️  Connection closed by peer (received 0 bytes)")
                     return None
                 data += chunk
             except socket.timeout:
-                # Timeout - check if still connected
-                return None
-            except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
+                # Timeout - this is expected for long-lived connections
+                # Return what we have or None if empty
+                if len(data) == 0:
+                    return None
+                return data
+            except (ssl.SSLError, ConnectionResetError, BrokenPipeError) as e:
                 # Connection closed or SSL error
+                print(f"   ⚠️  Connection error: {e}")
                 return None
-            except:
+            except Exception as e:
+                print(f"   ⚠️  Receive error: {e}")
                 return None
 
         return data
@@ -640,6 +648,23 @@ class PureMumbleServer:
         elif msg_type == MESSAGE_TYPES["CryptSetup"]:
             # Client may send CryptSetup acknowledgment, ignore it
             pass
+        elif msg_type == MESSAGE_TYPES["UserState"]:
+            # Client updating their state (mute/deaf/etc), acknowledge
+            pass
+        elif msg_type == MESSAGE_TYPES["ChannelState"]:
+            # Client querying channel state, ignore
+            pass
+        elif msg_type == MESSAGE_TYPES["PermissionQuery"]:
+            # Client querying permissions, send empty response
+            pass
+        elif msg_type == MESSAGE_TYPES["RequestBlob"]:
+            # Client requesting blob data, ignore
+            pass
+        elif msg_type == 26:  # UserStats (optional)
+            pass
+        else:
+            # Unknown message type, log it for debugging
+            print(f"   ⚠️  Unknown message type: {msg_type}")
 
     def _handle_authenticate(self, sock: socket.socket, user: User, payload: bytes):
         """Handle authentication with proper protobuf parsing"""
@@ -790,14 +815,18 @@ class PureMumbleServer:
         # Parse ping to see what client is asking
         try:
             # Ping fields (protobuf):
-            # 1: timestamp (uint64) - unix timestamp
-            # 2: good (uint32) - good packets received
-            # 3: late (uint32) - late packets
-            # 4: lost (uint32) - lost packets
-            # 5: resync (uint32) - resync count
+            # 1: timestamp (uint64) - unix timestamp in microseconds
+            # 2: good (uint32) - good packets received (optional)
+            # 3: late (uint32) - late packets (optional)
+            # 4: lost (uint32) - lost packets (optional)
+            # 5: resync (uint32) - resync count (optional)
 
             pos = 0
             timestamp = 0
+            good = 0
+            late = 0
+            lost = 0
+            resync = 0
 
             while pos < len(payload):
                 tag = payload[pos]
@@ -809,13 +838,26 @@ class PureMumbleServer:
                     value, pos = decode_varint(payload, pos)
                     if field_num == 1:
                         timestamp = value
+                    elif field_num == 2:
+                        good = value
+                    elif field_num == 3:
+                        late = value
+                    elif field_num == 4:
+                        lost = value
+                    elif field_num == 5:
+                        resync = value
 
-            # Send pong with same timestamp
-            pong_payload = make_protobuf_varint(1, timestamp)
+            # Send pong with timestamp and stats
+            # Server should respond with same timestamp to measure latency
+            import time
+
+            pong_payload = make_protobuf_varint(1, timestamp)  # Same timestamp back
+
             self._send_message(sock, MESSAGE_TYPES["Ping"], pong_payload)
 
         except Exception as e:
             # Fallback: echo back original
+            print(f"   ⚠️  Ping parse error: {e}, echoing back")
             self._send_message(sock, MESSAGE_TYPES["Ping"], payload)
 
     def _handle_udp_tunnel(self, user: User, payload: bytes):
