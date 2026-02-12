@@ -639,7 +639,10 @@ class PureMumbleServer:
         self, sock: socket.socket, user: User, msg_type: int, payload: bytes
     ):
         """Handle incoming message"""
-        if msg_type == MESSAGE_TYPES["Authenticate"]:
+        if msg_type == MESSAGE_TYPES["Version"]:
+            # Client sending their version info, acknowledge but ignore
+            pass
+        elif msg_type == MESSAGE_TYPES["Authenticate"]:
             self._handle_authenticate(sock, user, payload)
         elif msg_type == MESSAGE_TYPES["Ping"]:
             self._handle_ping(sock, payload)
@@ -727,6 +730,9 @@ class PureMumbleServer:
         # This is critical - without it, the client won't send audio
         self._send_crypt_setup(sock, user)
 
+        # Send ServerConfig - tells client server settings
+        self._send_server_config(sock)
+
     def _send_server_sync(self, sock: socket.socket, user: User):
         """Send server sync with proper protobuf"""
         # ServerSync fields:
@@ -809,6 +815,24 @@ class PureMumbleServer:
         payload += make_protobuf_varint(7, 0)  # deaf = false
 
         self._send_message(sock, MESSAGE_TYPES["UserState"], payload)
+
+    def _send_server_config(self, sock: socket.socket):
+        """Send server configuration"""
+        # ServerConfig fields:
+        # 1: max_bandwidth (uint32) - max bandwidth per user
+        # 2: welcome_text (string) - server welcome message
+        # 3: allow_html (bool) - allow HTML in messages
+        # 4: max_users (uint32) - max users allowed
+        # 5: recording_allowed (bool) - allow recording
+
+        payload = make_protobuf_varint(1, 128000)  # 128kbps bandwidth
+        payload += make_protobuf_string(2, "Welcome to PhoneMic!")
+        payload += make_protobuf_varint(3, 0)  # allow_html = false
+        payload += make_protobuf_varint(4, 10)  # max_users = 10
+        payload += make_protobuf_varint(5, 1)  # recording_allowed = true
+
+        self._send_message(sock, MESSAGE_TYPES["ServerConfig"], payload)
+        print(f"   ✓ ServerConfig sent")
 
     def _handle_ping(self, sock: socket.socket, payload: bytes):
         """Handle ping - must respond to keep connection alive"""
