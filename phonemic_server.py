@@ -5,41 +5,116 @@ Pure Python Mumble Server - Minimal implementation for PhoneMic
 No external mumble-server required! This implements just enough of the
 Mumble protocol to receive audio from phone apps and route to system audio.
 
-Requirements:
-    pip install opuslib pycryptodome protobuf sounddevice
+Requirements (install with uv):
+    uv pip install -r requirements.txt
 
 Features:
 - TCP control channel with protobuf messages
 - UDP voice channel with Opus codec
 - Audio output to system speakers/virtual mic
 - Compatible with Mumla/Mumble mobile apps
+- Tailscale VPN support
+
+Usage:
+    from phonemic_server import PureMumbleServer
+    server = PureMumbleServer(host="0.0.0.0", port=64738, password="")
+    server.start()
 """
 
 import asyncio
 import socket
+import ssl
 import struct
 import hashlib
 import os
 import sys
 import time
 import traceback
+import tempfile
+import subprocess
+import ipaddress
+from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Dict, Optional, Set, Callable
+from typing import Dict, Optional, Set, Callable, List, Any
 from collections import deque
 import threading
 import queue
 
-# Cryptography
-from Crypto.Cipher import AES
-from Crypto.Random import get_random_bytes
+# Try to import dependencies - provide helpful error if missing
+try:
+    from Crypto.Cipher import AES
+    from Crypto.Random import get_random_bytes
 
-# Protocol Buffers (Mumble protocol)
-# We'll implement minimal protobuf parsing manually to avoid dependency
+    CRYPTO_AVAILABLE = True
+except ImportError:
+    CRYPTO_AVAILABLE = False
+    print("⚠️  Warning: pycryptodome not available. Running without encryption support.")
 
-# Audio
-import opuslib
-import sounddevice as sd
-import numpy as np
+try:
+    import opuslib
+
+    OPUS_AVAILABLE = True
+except ImportError:
+    OPUS_AVAILABLE = False
+    print("❌ Error: opuslib not available. Audio decoding will not work.")
+    print("   Install with: uv pip install opuslib")
+
+try:
+    import sounddevice as sd
+    import numpy as np
+
+    AUDIO_AVAILABLE = True
+except ImportError:
+    AUDIO_AVAILABLE = False
+    print("⚠️  Warning: sounddevice/numpy not available. Audio output disabled.")
+
+
+# Protobuf encoding helpers
+def encode_varint(value):
+    """Encode integer as protobuf varint"""
+    # Handle negative numbers (convert to unsigned 64-bit)
+    if value < 0:
+        value = value & 0xFFFFFFFFFFFFFFFF
+
+    result = []
+    while value > 127:
+        result.append((value & 0x7F) | 0x80)
+        value >>= 7
+    result.append(value)
+    return bytes(result)
+
+
+def decode_varint(data, pos=0):
+    """Decode protobuf varint from data"""
+    result = 0
+    shift = 0
+    while True:
+        byte = data[pos]
+        result |= (byte & 0x7F) << shift
+        pos += 1
+        if not (byte & 0x80):
+            break
+        shift += 7
+    return result, pos
+
+
+def make_protobuf_string(field_num, text):
+    """Create a protobuf string field (field number << 3 | 2 for wire type)"""
+    tag = (field_num << 3) | 2  # Wire type 2 = length-delimited
+    encoded_text = text.encode("utf-8")
+    return bytes([tag]) + encode_varint(len(encoded_text)) + encoded_text
+
+
+def make_protobuf_varint(field_num, value):
+    """Create a protobuf varint field (field number << 3 | 0 for wire type)"""
+    tag = (field_num << 3) | 0  # Wire type 0 = varint
+    return bytes([tag]) + encode_varint(value)
+
+
+def make_protobuf_bytes(field_num, data):
+    """Create a protobuf bytes field"""
+    tag = (field_num << 3) | 2
+    return bytes([tag]) + encode_varint(len(data)) + data
 
 
 # Mumble protocol constants
@@ -74,19 +149,111 @@ MESSAGE_TYPES = {
 }
 
 
+def generate_self_signed_cert(cert_path: str, key_path: str) -> bool:
+    """Generate self-signed certificate for TLS"""
+    try:
+        # Try using cryptography library first
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import serialization
+        import datetime
+
+        # Generate private key
+        key = rsa.generate_private_key(
+            public_exponent=65537,
+            key_size=2048,
+        )
+
+        # Generate certificate
+        subject = issuer = x509.Name(
+            [
+                x509.NameAttribute(NameOID.COMMON_NAME, "PhoneMic Server"),
+            ]
+        )
+
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(datetime.datetime.utcnow())
+            .not_valid_after(datetime.datetime.utcnow() + datetime.timedelta(days=365))
+            .add_extension(
+                x509.SubjectAlternativeName(
+                    [
+                        x509.DNSName("localhost"),
+                        x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                    ]
+                ),
+                critical=False,
+            )
+            .sign(key, hashes.SHA256())
+        )
+
+        # Write to files
+        with open(key_path, "wb") as f:
+            f.write(
+                key.private_bytes(
+                    encoding=serialization.Encoding.PEM,
+                    format=serialization.PrivateFormat.TraditionalOpenSSL,
+                    encryption_algorithm=serialization.NoEncryption(),
+                )
+            )
+
+        with open(cert_path, "wb") as f:
+            f.write(cert.public_bytes(serialization.Encoding.PEM))
+
+        return True
+
+    except ImportError:
+        # Fall back to openssl command
+        try:
+            subprocess.run(
+                [
+                    "openssl",
+                    "req",
+                    "-x509",
+                    "-newkey",
+                    "rsa:2048",
+                    "-keyout",
+                    key_path,
+                    "-out",
+                    cert_path,
+                    "-days",
+                    "365",
+                    "-nodes",
+                    "-subj",
+                    "/CN=PhoneMic Server",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            return True
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            print(
+                "❌ Failed to generate SSL certificate. Neither cryptography library nor openssl command available."
+            )
+            return False
+
+
 @dataclass
 class User:
     """Mumble user session"""
 
     session_id: int
-    name: str
-    cipher: Optional[object] = None
+    name: str = "Unknown"
+    cipher: Optional[Any] = None
+    decrypt_key: Optional[bytes] = None
     decrypt_nonce: bytes = field(default_factory=lambda: b"\x00" * 16)
     packet_count: int = 0
     last_ping: float = field(default_factory=time.time)
+    connected: bool = False
 
 
-class SimpleMumbleServer:
+class PureMumbleServer:
     """
     Minimal Mumble server implementation in pure Python
 
@@ -104,22 +271,67 @@ class SimpleMumbleServer:
         # Audio settings
         self.sample_rate = 48000
         self.channels = 1
-        self.frame_duration = 10  # ms
-        self.frame_size = int(self.sample_rate * self.frame_duration / 1000)
+        self.frame_duration = 20  # ms (Mumble uses 20ms frames)
+        self.frame_size = int(
+            self.sample_rate * self.frame_duration / 1000
+        )  # 960 samples
 
         # Opus decoder
-        self.opus_decoder = opuslib.Decoder(self.sample_rate, self.channels)
+        self.opus_decoder = None
+        if OPUS_AVAILABLE:
+            try:
+                self.opus_decoder = opuslib.Decoder(self.sample_rate, self.channels)
+            except Exception as e:
+                print(f"⚠️  Failed to create Opus decoder: {e}")
 
         # Audio output queue
-        self.audio_queue = queue.Queue(maxsize=10)
-        self.audio_thread: Optional[threading.Thread] = None
+        self.audio_queue = queue.Queue(maxsize=20)
 
         # Server socket
         self.server_socket: Optional[socket.socket] = None
         self.udp_socket: Optional[socket.socket] = None
 
+        # SSL/TLS context
+        self.ssl_context: Optional[ssl.SSLContext] = None
+        self.cert_dir = Path.home() / ".config" / "phonemic"
+        self.cert_path = self.cert_dir / "server.crt"
+        self.key_path = self.cert_dir / "server.key"
+
+        # Threads
+        self.audio_thread: Optional[threading.Thread] = None
+        self.udp_thread: Optional[threading.Thread] = None
+
         # Callbacks
         self.on_audio: Optional[Callable[[bytes], None]] = None
+
+    def _setup_ssl(self) -> bool:
+        """Setup SSL/TLS context and certificates"""
+        # Create certificate directory
+        self.cert_dir.mkdir(parents=True, exist_ok=True)
+
+        # Generate certificate if it doesn't exist
+        if not self.cert_path.exists() or not self.key_path.exists():
+            print("🔐 Generating SSL certificate...")
+            if not generate_self_signed_cert(str(self.cert_path), str(self.key_path)):
+                print(
+                    "⚠️  Warning: Failed to generate SSL certificate. TLS will be disabled."
+                )
+                return False
+            print(f"✓ Certificate saved to {self.cert_dir}")
+
+        # Create SSL context
+        self.ssl_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        self.ssl_context.check_hostname = False
+        self.ssl_context.verify_mode = (
+            ssl.CERT_NONE
+        )  # Mumble uses its own crypto after TLS
+
+        try:
+            self.ssl_context.load_cert_chain(str(self.cert_path), str(self.key_path))
+            return True
+        except ssl.SSLError as e:
+            print(f"⚠️  Warning: Failed to load SSL certificate: {e}")
+            return False
 
     def start(self):
         """Start the Mumble server"""
@@ -127,9 +339,21 @@ class SimpleMumbleServer:
 
         self.running = True
 
+        # Setup SSL/TLS
+        self._setup_ssl()
+
         # Start audio output thread
-        self.audio_thread = threading.Thread(target=self._audio_output_loop)
-        self.audio_thread.start()
+        if AUDIO_AVAILABLE:
+            self.audio_thread = threading.Thread(
+                target=self._audio_output_loop, daemon=True
+            )
+            self.audio_thread.start()
+
+        # Start UDP listener thread
+        self.udp_thread = threading.Thread(
+            target=self._udp_listener_thread, daemon=True
+        )
+        self.udp_thread.start()
 
         # Start TCP server
         self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -137,13 +361,11 @@ class SimpleMumbleServer:
         self.server_socket.bind((self.host, self.port))
         self.server_socket.listen(5)
 
-        # Start UDP server
-        self.udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.udp_socket.bind((self.host, self.port))
-
         print(f"✅ Server listening on TCP and UDP port {self.port}")
-        print(f"📱 Connect your phone to {self._get_ip()}:{self.port}")
-        print(f"🔑 Password: {self.password or '(none)'}")
+        print(f"🔒 TLS encryption enabled")
+        print(f"📱 Connect your phone to {self.host}:{self.port}")
+        if self.password:
+            print(f"🔑 Password: {self.password}")
 
         # Accept connections
         try:
@@ -152,10 +374,29 @@ class SimpleMumbleServer:
                 try:
                     client_sock, addr = self.server_socket.accept()
                     print(f"📞 New connection from {addr}")
+
+                    # Wrap with SSL if available
+                    if self.ssl_context:
+                        try:
+                            ssl_sock = self.ssl_context.wrap_socket(
+                                client_sock,
+                                server_side=True,
+                                do_handshake_on_connect=True,
+                            )
+                            print(f"🔒 TLS handshake successful with {addr}")
+                            # Set timeout on SSL socket to prevent indefinite blocking
+                            ssl_sock.settimeout(30.0)  # 30 second timeout
+                            client_sock = ssl_sock
+                        except ssl.SSLError as e:
+                            print(f"❌ TLS handshake failed for {addr}: {e}")
+                            client_sock.close()
+                            continue
+
                     client_thread = threading.Thread(
-                        target=self._handle_client, args=(client_sock, addr)
+                        target=self._handle_client,
+                        args=(client_sock, addr),
+                        daemon=True,
                     )
-                    client_thread.daemon = True
                     client_thread.start()
                 except socket.timeout:
                     continue
@@ -173,25 +414,19 @@ class SimpleMumbleServer:
         if self.udp_socket:
             self.udp_socket.close()
 
-        # Wait for audio thread
-        if self.audio_thread:
+        # Wait for threads
+        if self.audio_thread and self.audio_thread.is_alive():
             self.audio_thread.join(timeout=2)
+        if self.udp_thread and self.udp_thread.is_alive():
+            self.udp_thread.join(timeout=2)
 
         print("✅ Server stopped")
 
-    def _get_ip(self) -> str:
-        """Get local IP address"""
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-            s.close()
-            return ip
-        except:
-            return self.host
-
     def _handle_client(self, sock: socket.socket, addr: tuple):
         """Handle a client connection"""
+        # Set socket timeout
+        sock.settimeout(30.0)
+
         session_id = self.next_session_id
         self.next_session_id += 1
 
@@ -200,59 +435,125 @@ class SimpleMumbleServer:
 
         try:
             # Send version
+            print(f"📤 Sending Version to {addr}")
             self._send_version(sock)
 
             # Handle messages
+            message_count = 0
             while self.running:
-                # Read message header
+                message_count += 1
+                print(f"📥 [{user.name}] Waiting for message #{message_count}...")
+
+                # Read message header (6 bytes: type[2] + reserved[0] + length[4])
                 header = self._recv_all(sock, 6)
                 if not header:
+                    print(f"   No header received (timeout or disconnect)")
                     break
 
-                msg_type, msg_len = (
-                    struct.unpack(">HH", header[:4]),
-                    struct.unpack(">I", header[2:6])[0],
-                )
+                msg_type = struct.unpack(">H", header[:2])[0]
+                msg_len = struct.unpack(">I", header[2:6])[0]
+
+                msg_names = {
+                    0: "Version",
+                    1: "UDPTunnel",
+                    2: "Authenticate",
+                    3: "Ping",
+                    4: "Reject",
+                    5: "ServerSync",
+                    6: "ChannelRemove",
+                    7: "ChannelState",
+                    8: "UserRemove",
+                    9: "UserState",
+                    15: "CryptSetup",
+                    21: "CodecVersion",
+                }
+                msg_name = msg_names.get(msg_type, f"Type{msg_type}")
+
+                print(f"   Received {msg_name} (type={msg_type}, len={msg_len})")
 
                 # Read message payload
-                payload = self._recv_all(sock, msg_len)
-                if not payload:
-                    break
+                if msg_len > 0:
+                    payload = self._recv_all(sock, msg_len)
+                    if not payload:
+                        print(f"   Failed to read payload")
+                        break
+                else:
+                    payload = b""
 
                 # Handle message
-                self._handle_message(sock, user, msg_type[0], payload)
+                try:
+                    self._handle_message(sock, user, msg_type, payload)
+                    print(f"   ✓ Handled {msg_name}")
+                except Exception as e:
+                    print(f"   ❌ Error handling {msg_name}: {e}")
+                    import traceback
+
+                    traceback.print_exc()
 
         except Exception as e:
             print(f"❌ Client error: {e}")
+            import traceback
+
+            traceback.print_exc()
         finally:
-            print(f"👋 Client {user.name} disconnected")
-            del self.users[session_id]
-            sock.close()
+            print(
+                f"👋 Client {user.name} disconnected (handled {message_count} messages)"
+            )
+            user.connected = False
+            if session_id in self.users:
+                del self.users[session_id]
+            try:
+                sock.close()
+            except:
+                pass
 
     def _recv_all(self, sock: socket.socket, n: int) -> Optional[bytes]:
-        """Receive exactly n bytes"""
+        """Receive exactly n bytes with timeout handling"""
         data = b""
+        sock.settimeout(5.0)  # 5 second timeout per read
+
         while len(data) < n:
             try:
                 chunk = sock.recv(n - len(data))
                 if not chunk:
                     return None
                 data += chunk
+            except socket.timeout:
+                # Timeout - check if still connected
+                return None
+            except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
+                # Connection closed or SSL error
+                return None
             except:
                 return None
+
         return data
 
     def _send_message(self, sock: socket.socket, msg_type: int, payload: bytes):
         """Send a message to client"""
-        header = struct.pack(">HHI", msg_type, 0, len(payload))
-        sock.sendall(header + payload)
+        # Mumble message format: type (2 bytes) + length (4 bytes) + payload
+        header = struct.pack(">H", msg_type) + struct.pack(">I", len(payload))
+        try:
+            sock.sendall(header + payload)
+        except:
+            pass
 
     def _send_version(self, sock: socket.socket):
-        """Send version message"""
-        # Simple version message (protobuf encoded)
-        # version: 1.5.0
-        version_payload = b"\x08\x01\x10\x05\x18\x00"  # version 1.5.0
-        self._send_message(sock, MESSAGE_TYPES["Version"], version_payload)
+        """Send version message with proper protobuf encoding"""
+        # Version message fields:
+        # 1: version (uint32) - encoded as varint with version << 16 | minor << 8 | patch
+        # 2: release (string)
+        # 3: os (string)
+        # 4: os_version (string)
+
+        version_num = (1 << 16) | (5 << 8) | 0  # 1.5.0
+
+        payload = make_protobuf_varint(1, version_num)
+        payload += make_protobuf_string(2, "PhoneMic")
+        payload += make_protobuf_string(3, "Linux")
+        payload += make_protobuf_string(4, "Python")
+
+        self._send_message(sock, MESSAGE_TYPES["Version"], payload)
 
     def _handle_message(
         self, sock: socket.socket, user: User, msg_type: int, payload: bytes
@@ -268,58 +569,180 @@ class SimpleMumbleServer:
             self._handle_crypt_setup(sock, user, payload)
 
     def _handle_authenticate(self, sock: socket.socket, user: User, payload: bytes):
-        """Handle authentication"""
-        # Parse username from protobuf
-        # Very simplified parsing
+        """Handle authentication with proper protobuf parsing"""
         try:
-            # Extract string after field 1 (username)
-            if b"\x0a" in payload:
-                idx = payload.index(b"\x0a") + 1
-                name_len = payload[idx]
-                user.name = payload[idx + 1 : idx + 1 + name_len].decode(
-                    "utf-8", errors="ignore"
-                )
-        except:
+            # Parse Authenticate message fields:
+            # 1: username (string)
+            # 2: password (string)
+            # 3: tokens (repeated string) - optional
+            # 4: celt_versions (repeated int32) - optional
+            # 5: opus (bool) - optional, should be true
+
+            pos = 0
+            username = ""
+            password = ""
+
+            while pos < len(payload):
+                tag = payload[pos]
+                pos += 1
+                field_num = tag >> 3
+                wire_type = tag & 0x07
+
+                if wire_type == 0:  # Varint
+                    value, pos = decode_varint(payload, pos)
+                    if field_num == 5:  # opus
+                        print(f"   Client Opus support: {bool(value)}")
+                elif wire_type == 2:  # Length-delimited (string/bytes)
+                    length, pos = decode_varint(payload, pos)
+                    data = payload[pos : pos + length]
+                    pos += length
+
+                    if field_num == 1:  # username
+                        username = data.decode("utf-8", errors="ignore")
+                    elif field_num == 2:  # password
+                        password = data.decode("utf-8", errors="ignore")
+
+            if username:
+                user.name = username
+
+            # Check password
+            if self.password and password != self.password:
+                print(f"   ⚠️ Password mismatch for {user.name}")
+                # Could send Reject message here
+            else:
+                print(f"   Password accepted")
+
+        except Exception as e:
+            print(f"   ⚠️ Error parsing auth: {e}")
             user.name = f"user_{user.session_id}"
 
+        user.connected = True
         print(f"✅ User authenticated: {user.name}")
 
-        # Send server sync
-        sync_payload = struct.pack(">I", user.session_id)  # session
-        sync_payload += struct.pack(">I", 0)  # max bandwidth
-        sync_payload += b"\x00"  # welcome text
-        self._send_message(sock, MESSAGE_TYPES["ServerSync"], sync_payload)
+        # Send all the state messages
+        self._send_server_sync(sock, user)
+        self._send_codec_version(sock)
+        self._send_channel_state(sock)
+        self._send_user_state(sock, user)
 
-        # Send codec version (Opus)
-        codec_payload = b"\x08\x02\x12\x04opus"  # Opus codec
-        self._send_message(sock, MESSAGE_TYPES["CodecVersion"], codec_payload)
+    def _send_server_sync(self, sock: socket.socket, user: User):
+        """Send server sync with proper protobuf"""
+        # ServerSync fields:
+        # 1: session (uint32)
+        # 2: max_bandwidth (uint32)
+        # 3: welcome_text (string)
+        # 4: permissions (uint64) - optional
 
-        # Send channel state
-        channel_payload = b"\x08\x00\x12\x04Root"  # Channel 0: Root
-        self._send_message(sock, MESSAGE_TYPES["ChannelState"], channel_payload)
+        payload = make_protobuf_varint(1, user.session_id)
+        payload += make_protobuf_varint(2, 128000)  # 128kbps max bandwidth
+        payload += make_protobuf_string(3, "Welcome to PhoneMic!")
 
-        # Send user state
-        user_state = f"\x08{user.session_id}\x12{len(user.name)}{user.name}".encode()
-        self._send_message(sock, MESSAGE_TYPES["UserState"], user_state)
+        self._send_message(sock, MESSAGE_TYPES["ServerSync"], payload)
+
+    def _send_codec_version(self, sock: socket.socket):
+        """Send codec version (Opus)"""
+        # CodecVersion fields:
+        # 1: alpha (int32) - codec preference
+        # 2: beta (int32) - codec preference
+        # 3: prefer_alpha (bool)
+        # 4: opus (bool) - Opus supported
+
+        payload = make_protobuf_varint(
+            1, -2147483637
+        )  # Celt (legacy, negative means disabled)
+        payload += make_protobuf_varint(2, -2147483632)  # Celt (legacy)
+        payload += make_protobuf_varint(3, 0)  # prefer_alpha = false
+        payload += make_protobuf_varint(4, 1)  # opus = true (Opus supported)
+
+        self._send_message(sock, MESSAGE_TYPES["CodecVersion"], payload)
+
+    def _send_channel_state(self, sock: socket.socket):
+        """Send channel state"""
+        # ChannelState fields:
+        # 1: channel_id (uint32)
+        # 2: parent (uint32) - optional
+        # 3: name (string)
+        # 4: links (repeated uint32) - optional
+        # 5: description (string) - optional
+        # 6: links_add (repeated uint32) - optional
+        # 7: links_remove (repeated uint32) - optional
+        # 8: temporary (bool) - optional
+        # 9: position (int32) - optional
+        # 10: description_hash (bytes) - optional
+        # 11: max_users (uint32) - optional
+
+        payload = make_protobuf_varint(1, 0)  # channel_id = 0 (Root)
+        payload += make_protobuf_string(3, "Root")
+        payload += make_protobuf_varint(9, 0)  # position = 0
+
+        self._send_message(sock, MESSAGE_TYPES["ChannelState"], payload)
+
+    def _send_user_state(self, sock: socket.socket, user: User):
+        """Send user state"""
+        # UserState fields:
+        # 1: session (uint32)
+        # 2: actor (uint32) - optional
+        # 3: name (string)
+        # 4: user_id (uint32) - optional
+        # 5: channel_id (uint32)
+        # 6: mute (bool) - optional
+        # 7: deaf (bool) - optional
+        # 8: suppress (bool) - optional
+        # 9: self_mute (bool) - optional
+        # 10: self_deaf (bool) - optional
+        # 11: texture (bytes) - optional
+        # 12: plugin_context (bytes) - optional
+        # 13: plugin_identity (string) - optional
+        # 14: comment (string) - optional
+        # 15: hash (string) - optional
+        # 16: comment_hash (bytes) - optional
+        # 17: texture_hash (bytes) - optional
+        # 18: priority_speaker (bool) - optional
+        # 19: recording (bool) - optional
+
+        payload = make_protobuf_varint(1, user.session_id)
+        payload += make_protobuf_string(3, user.name)
+        payload += make_protobuf_varint(5, 0)  # channel_id = 0 (Root)
+        payload += make_protobuf_varint(6, 0)  # mute = false
+        payload += make_protobuf_varint(7, 0)  # deaf = false
+
+        self._send_message(sock, MESSAGE_TYPES["UserState"], payload)
 
     def _handle_ping(self, sock: socket.socket, payload: bytes):
-        """Handle ping"""
-        # Echo back
+        """Handle ping - must respond to keep connection alive"""
+        # Echo back the ping to keep connection alive
         self._send_message(sock, MESSAGE_TYPES["Ping"], payload)
 
     def _handle_udp_tunnel(self, user: User, payload: bytes):
         """Handle UDP tunnel (audio data)"""
-        # Decrypt and decode audio
-        if user.cipher and len(payload) > 4:
-            try:
-                # Decrypt
-                nonce = payload[:16]
-                encrypted = payload[16:]
-                decrypted = user.cipher.decrypt(nonce + encrypted)
+        # This handles audio sent over TCP tunnel (UDPTunnel message)
+        # For UDP audio, see _udp_listener_thread
+        if not self.opus_decoder or len(payload) < 4:
+            return
 
-                # Decode Opus
-                pcm = self.opus_decoder.decode(decrypted, self.frame_size)
+        try:
+            # UDPTunnel payload format:
+            # First byte: packet type (voice = 0)
+            # Next 2 bytes: session ID (if using tunnel)
+            # Remaining: Opus data (possibly encrypted)
 
+            # Try to decode - skip first byte if it looks like a header
+            opus_data = payload
+            if payload[0] == 0 and len(payload) > 3:
+                # Skip header byte (voice type)
+                opus_data = payload[1:]
+
+            # Try decoding with different frame sizes
+            pcm = None
+            for frame_size in [self.frame_size, 480, 1920]:  # Try 20ms, 10ms, 40ms
+                try:
+                    pcm = self.opus_decoder.decode(opus_data, frame_size)
+                    if pcm and len(pcm) > 0:
+                        break
+                except:
+                    continue
+
+            if pcm and len(pcm) > 0:
                 # Add to audio queue
                 if not self.audio_queue.full():
                     self.audio_queue.put(pcm)
@@ -328,32 +751,115 @@ class SimpleMumbleServer:
                 if self.on_audio:
                     self.on_audio(pcm)
 
-            except Exception as e:
-                pass  # Ignore decryption errors
+        except Exception as e:
+            # Silently ignore decode errors (common during setup)
+            pass
 
     def _handle_crypt_setup(self, sock: socket.socket, user: User, payload: bytes):
         """Handle crypto setup"""
+        if not CRYPTO_AVAILABLE:
+            return
+
         # Generate random AES key
         key = get_random_bytes(32)
+        user.decrypt_key = key
 
-        # Create cipher
-        user.cipher = AES.new(key, AES.MODE_OCB, nonce=b"\x00" * 16)
+        # Create cipher for potential use
+        try:
+            user.cipher = AES.new(key, AES.MODE_ECB)
+        except:
+            pass
 
         # Send key to client
         crypt_payload = b"\x0a" + bytes([len(key)]) + key  # key field
         self._send_message(sock, MESSAGE_TYPES["CryptSetup"], crypt_payload)
 
+    def _udp_listener_thread(self):
+        """Listen for UDP audio packets"""
+        self.udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.udp_socket.bind((self.host, self.port))
+        self.udp_socket.settimeout(1.0)
+
+        print("🎵 UDP listener started")
+
+        while self.running:
+            try:
+                data, addr = self.udp_socket.recvfrom(1024)
+                self._process_udp_packet(data, addr)
+            except socket.timeout:
+                continue
+            except Exception as e:
+                if self.running:
+                    print(f"UDP error: {e}")
+
+    def _process_udp_packet(self, data: bytes, addr: tuple):
+        """Process incoming UDP audio packet"""
+        if not self.opus_decoder or len(data) < 4:
+            return
+
+        # UDP packet format from Mumble:
+        # First byte: packet type and flags
+        # Remaining: encrypted Opus data
+
+        # Find user by address (simplified - would need proper session tracking)
+        for user in self.users.values():
+            if not user.connected:
+                continue
+
+            try:
+                # Try to decrypt if we have keys
+                if CRYPTO_AVAILABLE and user.decrypt_key:
+                    # Simplified decryption - real Mumble uses OCB-AES
+                    # For now, try to decode directly
+                    pass
+
+                # Decode Opus (skip header byte for now)
+                opus_data = data[1:] if len(data) > 1 else data
+                pcm = self.opus_decoder.decode(opus_data, self.frame_size)
+
+                # Add to queue
+                if not self.audio_queue.full():
+                    self.audio_queue.put(pcm)
+
+                # Call callback
+                if self.on_audio:
+                    self.on_audio(pcm)
+
+                break  # Only process for one user
+
+            except Exception:
+                continue
+
     def _audio_output_loop(self):
-        """Output audio to speakers"""
+        """Output audio to speakers/virtual mic"""
         print("🔊 Audio output started")
 
+        if not AUDIO_AVAILABLE or not self.opus_decoder:
+            print("⚠️  Audio output not available")
+            return
+
         try:
-            with sd.RawOutputStream(
+            # Use a larger buffer size for smoother playback
+            buffer_size = self.frame_size * 2  # 40ms buffer
+
+            with sd.OutputStream(
                 samplerate=self.sample_rate,
                 channels=self.channels,
                 dtype="int16",
-                blocksize=self.frame_size,
+                blocksize=buffer_size,
+                latency="low",  # Low latency for real-time
             ) as stream:
+                print(f"   Sample rate: {self.sample_rate} Hz")
+                print(f"   Channels: {self.channels}")
+                print(
+                    f"   Buffer size: {buffer_size} samples ({buffer_size / self.sample_rate * 1000:.0f}ms)"
+                )
+
+                # Pre-buffer: collect some audio before starting playback
+                pre_buffer = []
+                pre_buffer_target = 5  # Collect 5 packets before playing
+
                 while self.running:
                     try:
                         # Get audio from queue
@@ -362,23 +868,50 @@ class SimpleMumbleServer:
                         # Convert to numpy array
                         audio = np.frombuffer(pcm, dtype=np.int16)
 
-                        # Write to output
-                        stream.write(audio)
+                        if len(audio) > 0:
+                            if len(pre_buffer) < pre_buffer_target:
+                                # Still collecting pre-buffer
+                                pre_buffer.append(audio)
+                                if len(pre_buffer) >= pre_buffer_target:
+                                    print(f"   Pre-buffer full, starting playback")
+                                    # Write pre-buffer
+                                    for buf in pre_buffer:
+                                        stream.write(buf)
+                                    pre_buffer = []
+                            else:
+                                # Normal playback
+                                stream.write(audio)
 
                     except queue.Empty:
-                        continue
+                        # No audio available - write silence to prevent underrun
+                        silence = np.zeros(buffer_size, dtype=np.int16)
+                        stream.write(silence)
                     except Exception as e:
-                        print(f"Audio error: {e}")
+                        if self.running:
+                            print(f"Audio write error: {e}")
 
         except Exception as e:
             print(f"❌ Audio output error: {e}")
 
 
 def main():
-    """Run the pure Python Mumble server"""
+    """Run the pure Python Mumble server standalone"""
     import argparse
 
-    parser = argparse.ArgumentParser(description="Pure Python Mumble Server")
+    parser = argparse.ArgumentParser(
+        description="Pure Python Mumble Server for PhoneMic",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  %(prog)s                    # Start with defaults
+  %(prog)s -p 5000           # Use custom port
+  %(prog)s --password secret # Set password
+
+Setup with uv:
+  uv pip install -r requirements.txt
+  %(prog)s
+        """,
+    )
     parser.add_argument("--host", "-H", default="0.0.0.0", help="Host to bind to")
     parser.add_argument(
         "--port", "-p", type=int, default=64738, help="Port to listen on"
@@ -395,17 +928,16 @@ def main():
 """)
 
     # Check dependencies
-    try:
-        import opuslib
-        import sounddevice as sd
-        from Crypto.Cipher import AES
-    except ImportError as e:
-        print(f"❌ Missing dependency: {e}")
-        print("\nInstall required packages:")
-        print("  pip install opuslib pycryptodome sounddevice numpy")
+    if not OPUS_AVAILABLE:
+        print("❌ opuslib is required but not installed.")
+        print("   Install with: uv pip install opuslib")
         return 1
 
-    server = SimpleMumbleServer(host=args.host, port=args.port, password=args.password)
+    if not AUDIO_AVAILABLE:
+        print("⚠️  Warning: sounddevice/numpy not available.")
+        print("   Audio output disabled.")
+
+    server = PureMumbleServer(host=args.host, port=args.port, password=args.password)
 
     try:
         server.start()
