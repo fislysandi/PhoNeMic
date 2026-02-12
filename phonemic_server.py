@@ -273,10 +273,17 @@ class PureMumbleServer:
     Only implements what's needed to receive audio from phone and output to speakers.
     """
 
-    def __init__(self, host: str = "0.0.0.0", port: int = 64738, password: str = ""):
+    def __init__(
+        self,
+        host: str = "0.0.0.0",
+        port: int = 64738,
+        password: str = "",
+        debug: bool = False,
+    ):
         self.host = host
         self.port = port
         self.password = password
+        self.debug = debug
         self.users: Dict[int, User] = {}
         self.next_session_id = 1
         self.running = False
@@ -1120,9 +1127,7 @@ class PureMumbleServer:
             pass
 
     def _audio_output_loop(self):
-        """Output audio to speakers/virtual mic"""
-        print("🔊 Audio output started")
-
+        """Output audio to virtual mic (or speakers in debug mode)"""
         if not AUDIO_AVAILABLE or not self.opus_decoder:
             print("⚠️  Audio output not available")
             return
@@ -1131,16 +1136,32 @@ class PureMumbleServer:
             # Use frame_size buffer (20ms) - Opus outputs 960 samples per frame
             buffer_size = self.frame_size  # 960 samples (20ms)
 
+            # Determine output device
+            if self.debug:
+                # Debug mode: output to speakers for testing
+                print("🔊 Debug mode: Audio output to speakers")
+                device = None  # Default device (speakers)
+            else:
+                # Normal mode: output to virtual microphone
+                print("🎤 Audio output to virtual microphone 'PhoneMic'")
+                device = "PhoneMic"  # Virtual microphone device
+
             with sd.OutputStream(
                 samplerate=self.sample_rate,
                 channels=self.channels,
                 dtype="int16",
                 blocksize=buffer_size,
                 latency=None,  # Use default for stability
+                device=device,
             ) as stream:
-                print(
-                    f"   Audio output: {self.sample_rate}Hz, buffer={buffer_size} samples"
-                )
+                if self.debug:
+                    print(
+                        f"   Debug audio: {self.sample_rate}Hz, buffer={buffer_size} samples -> Speakers"
+                    )
+                else:
+                    print(
+                        f"   Virtual mic audio: {self.sample_rate}Hz, buffer={buffer_size} samples -> PhoneMic"
+                    )
 
                 # Pre-buffer: collect a few packets before starting to prevent underruns
                 pre_buffer = []
@@ -1197,6 +1218,12 @@ Setup with uv:
         "--port", "-p", type=int, default=64738, help="Port to listen on"
     )
     parser.add_argument("--password", "-pw", default="", help="Server password")
+    parser.add_argument(
+        "--debug",
+        "-d",
+        action="store_true",
+        help="Debug mode: output audio to speakers instead of virtual mic",
+    )
 
     args = parser.parse_args()
 
@@ -1217,7 +1244,9 @@ Setup with uv:
         print("⚠️  Warning: sounddevice/numpy not available.")
         print("   Audio output disabled.")
 
-    server = PureMumbleServer(host=args.host, port=args.port, password=args.password)
+    server = PureMumbleServer(
+        host=args.host, port=args.port, password=args.password, debug=args.debug
+    )
 
     try:
         server.start()

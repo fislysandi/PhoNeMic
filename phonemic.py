@@ -95,6 +95,7 @@ class ServerConfig:
     allow_ping: bool = True
     welcometext: str = "<br/>Welcome to PhoneMic!<br/>"
     audio_config: Optional[AudioConfig] = None
+    debug: bool = False  # Debug mode: output to speakers instead of virtual mic
 
     def __post_init__(self):
         if self.audio_config is None:
@@ -406,6 +407,7 @@ class PhoneMicServer:
                 host=self.config.host,
                 port=self.config.port,
                 password=self.config.password,
+                debug=self.config.debug,
             )
 
             self.print_connection_info()
@@ -509,10 +511,18 @@ Setup with uv:
     parser.add_argument(
         "--host", "-H", default="0.0.0.0", help="Bind address (default: 0.0.0.0)"
     )
+    parser.add_argument(
+        "--debug",
+        "-d",
+        action="store_true",
+        help="Debug mode: output audio to speakers for testing",
+    )
 
     args = parser.parse_args()
 
-    config = ServerConfig(host=args.host, port=args.port, password=args.password)
+    config = ServerConfig(
+        host=args.host, port=args.port, password=args.password, debug=args.debug
+    )
 
     phonemic = PhoneMicServer(config)
 
