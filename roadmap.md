@@ -1,0 +1,79 @@
+# Phonemic Roadmap
+
+Progress tracker for Linux + Android phone-microphone readiness.
+
+## Foundation
+
+- [x] Reagent GUI with connect flow and transport selection
+- [x] CLI mode (`phonemic.cli`) for daemon control without UI
+- [x] Systemd user service integration and GUI service controls
+- [x] Onboarding banner with one-click daemon setup
+- [x] Speaker feedback precaution controls
+- [x] Auto-detect initial speaker mode from PipeWire sink metadata
+
+## Runtime Core
+
+- [x] Daemon HTTP routes for connect/stream/status lifecycle
+- [x] PipeWire virtual mic create/teardown wiring via `pactl`
+- [x] JNA PipeWire native backend probe + `pw_init` lifecycle wiring with runtime backend selection
+- [x] Native writer experimental safety gate + runtime state diagnostics
+- [x] JNA native API wrapper + typed callback interface scaffolding (retention-ready)
+- [x] Guarded native callback bootstrap wired into start/stop lifecycle with status visibility
+- [x] Experimental pw_stream symbol-resolution scaffold with readiness reporting
+- [x] Experimental stream-object lifecycle scaffold state transitions with status telemetry
+- [ ] Persistent daemon state/config (`~/.config/phonemic/config.edn`)
+- [ ] Robust daemon conflict handling (single-instance lock + clearer diagnostics)
+
+## Audio Transport (MVP First)
+
+- [x] Daemon audio chunk ingest endpoint (`/audio/push`) and PipeWire writer process
+- [ ] Native PipeWire writer implementation (replace shell fallback; experimental gate: `PHONEMIC_NATIVE_WRITER_EXPERIMENTAL=true`)
+- [ ] Wi-Fi audio streaming end-to-end (Android mic -> daemon -> PipeWire)
+- [ ] Jitter buffer + reconnection behavior for unstable networks
+- [ ] Basic latency and gain controls wired to real stream path
+
+## Device Discovery
+
+- [ ] Real Wi-Fi peer discovery (mDNS or local broadcast)
+- [ ] Real ADB/USB discovery and connect path
+- [ ] Real Bluetooth discovery and connect path
+
+## Platform Packaging
+
+- [x] Desktop shell scaffold (Electron)
+- [x] Android WebView shell scaffold
+- [ ] Linux AppImage build validated end-to-end
+- [ ] Linux `.deb` build validated end-to-end
+- [ ] Android debug APK build validated end-to-end
+- [ ] Android release signing + reproducible build docs
+
+## Quality and Release
+
+- [ ] Integration tests for daemon routes and stream lifecycle
+- [ ] Failure-path tests (missing PipeWire, bad peer, service unavailable)
+- [ ] Security hardening for local control APIs and shell bridges
+- [ ] Release checklist run and first public artifact cut
+
+## Current Focus
+
+- [ ] Implement Wi-Fi audio streaming MVP as first real end-to-end path
+
+## Stability Exit Criteria
+
+- [ ] Native `pw_stream` lifecycle wired (create/connect/process/disconnect/destroy) under experimental flag
+- [ ] Native chunk write path implemented (no shell fallback) behind experimental flag
+- [ ] Native writer soak test passes (>=30 min continuous stream, no crash/leak)
+- [ ] Promote native writer to default backend (shell retained only as fallback)
+- [ ] Wi-Fi end-to-end stream verified (Android mic -> daemon -> PipeWire virtual mic)
+- [x] Automatic writer recovery and single-retry on transient writer failure
+- [ ] Real Wi-Fi peer discovery implemented (no static peer list)
+- [ ] Persistent config/state implemented (`~/.config/phonemic/config.edn`)
+- [ ] Daemon single-instance lock and clear conflict error messaging
+- [ ] Feedback-loop precaution validated with real speakers/headphones scenarios
+- [ ] Linux packaging validated from clean environment (`AppImage` + `.deb`)
+- [ ] Android debug APK validated on physical device
+- [ ] Android release signing pipeline documented and reproducible
+- [ ] Integration tests cover daemon routes and stream lifecycle
+- [ ] Failure-path tests cover PipeWire missing/dead writer/invalid audio payloads
+- [ ] Security review completed for daemon local API and desktop bridge surface
+- [ ] Release checklist complete and first public artifact published
