@@ -1,6 +1,7 @@
 (ns phonemic.daemon
   (:require [clojure.data.json :as json]
             [clojure.edn :as edn]
+            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [phonemic.connection :as connection]
             [phonemic.pipewire :as pipewire])
@@ -227,6 +228,49 @@
 (defn- route-status [state runtime]
   [200 (session-response state runtime)])
 
+(defn- parse-ip-neigh-peers [output]
+  (->> (str/split-lines (or output ""))
+       (keep (fn [line]
+               (let [ip (re-find #"\b(?:\d{1,3}\.){3}\d{1,3}\b" line)
+                     failed? (str/includes? line "FAILED")
+                     incomplete? (str/includes? line "INCOMPLETE")]
+                 (when (and ip (not failed?) (not incomplete?) (not= ip "127.0.0.1"))
+                   ip))))
+       distinct
+       sort
+       vec))
+
+(defn- discover-wifi-peers [state]
+  (let [{:keys [exit out err]} (sh/sh "ip" "neigh" "show")
+        base-peers (if (zero? exit)
+                     (parse-ip-neigh-peers out)
+                     [])
+        active-peer (when (and (= :wifi (:selected-transport @state))
+                               (string? (:peer @state))
+                               (not (str/blank? (:peer @state))))
+                      (:peer @state))
+        peers (cond-> base-peers
+                active-peer (conj active-peer))]
+    (if (zero? exit)
+      [200 {:ok true
+            :transport "wifi"
+            :peers (->> peers distinct sort vec)
+            :source "ip-neigh"}]
+      [500 {:ok false
+            :error {:type :network
+                    :message "Failed to discover Wi-Fi peers"
+                    :hint (or (some-> err str/trim not-empty)
+                              "ip neigh command unavailable")}}])))
+
+(defn- route-peers-discover [state body]
+  (let [transport (some-> (:transport body) keyword)]
+    (case transport
+      :wifi (discover-wifi-peers state)
+      [400 {:ok false
+            :error {:type :validation
+                    :message "Unsupported discovery transport"
+                    :hint "Use transport=wifi"}}])))
+
 (defn- route-not-found []
   [404 {:ok false :error {:type :route :message "Not found"}}])
 
@@ -240,6 +284,7 @@
     (= route ["POST" "/audio/push"]) (route-audio-push runtime body)
     (= route ["POST" "/audio/precaution"]) (route-audio-precaution state runtime body)
     (= route ["POST" "/audio/teardown"]) (route-audio-teardown state runtime)
+    (= route ["POST" "/peers/discover"]) (route-peers-discover state body)
     (= route ["GET" "/status"]) (route-status state runtime)
     :else (route-not-found)))
 

@@ -57,6 +57,7 @@
   (println "  clojure -M:cli -m phonemic.cli audio-push --file /tmp/chunk.pcm")
   (println "  clojure -M:cli -m phonemic.cli audio-precaution --speaker-mode headphones|speakers|unknown [--allow-loop-risk false]")
   (println "  clojure -M:cli -m phonemic.cli audio-teardown")
+  (println "  clojure -M:cli -m phonemic.cli discover-peers --transport wifi")
   (println "  clojure -M:cli -m phonemic.cli peers --transport wifi"))
 
 (defn -main [& args]
@@ -107,6 +108,12 @@
                                                     host
                                                     port))
       "audio-teardown" (print-json (json-request "POST" "/audio/teardown" {} host port))
-      "peers" (let [transport-id (keyword (or (:transport opts) "wifi"))]
-                  (print-json {:ok true :transport (name transport-id) :peers (transport/available-peers transport-id)}))
+      "discover-peers" (let [transport-id (keyword (or (:transport opts) "wifi"))]
+                         (print-json (json-request "POST" "/peers/discover" {:transport (name transport-id)} host port)))
+      "peers" (let [transport-id (keyword (or (:transport opts) "wifi"))
+                     discovered (when (= :wifi transport-id)
+                                  (json-request "POST" "/peers/discover" {:transport "wifi"} host port))]
+                 (if (and discovered (:ok discovered))
+                   (print-json discovered)
+                   (print-json {:ok true :transport (name transport-id) :peers (transport/available-peers transport-id)})))
       (usage))))

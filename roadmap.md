@@ -34,7 +34,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 
 ## Device Discovery
 
-- [ ] Real Wi-Fi peer discovery (mDNS or local broadcast)
+- [x] Real Wi-Fi peer discovery (mDNS or local broadcast)
 - [ ] Real ADB/USB discovery and connect path
 - [ ] Real Bluetooth discovery and connect path
 
@@ -66,7 +66,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 - [ ] Promote native writer to default backend (shell retained only as fallback)
 - [ ] Wi-Fi end-to-end stream verified (Android mic -> daemon -> PipeWire virtual mic)
 - [x] Automatic writer recovery and single-retry on transient writer failure
-- [ ] Real Wi-Fi peer discovery implemented (no static peer list)
+- [x] Real Wi-Fi peer discovery implemented (no static peer list)
 - [x] Persistent config/state implemented (`~/.config/phonemic/config.edn`)
 - [x] Daemon single-instance lock and clear conflict error messaging
 - [ ] Feedback-loop precaution validated with real speakers/headphones scenarios
