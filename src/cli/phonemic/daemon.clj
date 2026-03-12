@@ -103,7 +103,12 @@
 
 (defn- parse-body [^HttpExchange exchange]
   (let [raw (slurp (.getRequestBody exchange))]
-    (if (str/blank? raw) {} (json/read-str raw :key-fn keyword))))
+    (if (str/blank? raw)
+      {}
+      (try
+        (json/read-str raw :key-fn keyword)
+        (catch Throwable _
+          {:__invalid_json true})))))
 
 (defn- write-json! [^HttpExchange exchange status payload]
   (let [bytes (to-json-bytes payload)]
@@ -140,7 +145,14 @@
         peer (:peer body)]
     (swap! state connection/select-transport transport)
     (swap! state connection/connect peer)
-    [200 {:ok true :session @state}]))
+    (if (:connected? @state)
+      [200 {:ok true :session @state}]
+      [400 {:ok false
+            :session @state
+            :error (or (:error @state)
+                       {:type :validation
+                        :message "Connection failed"
+                        :hint "Check transport and peer values"})}])))
 
 (defn- route-disconnect [state runtime]
   (swap! state connection/disconnect)
@@ -191,17 +203,22 @@
             :error {:type :validation
                     :message "Missing pcm16le payload"
                     :hint "Send base64 audio chunk in pcm16le field"}}]
-      (try
-        (let [bytes (pipewire/decode-base64 chunk-base64)
-              result (pipewire/push-audio-bytes! runtime bytes)]
-          (if (:ok result)
-            [200 result]
-            [409 result]))
-        (catch IllegalArgumentException _
-          [400 {:ok false
-                :error {:type :validation
-                        :message "Invalid base64 audio chunk"
-                        :hint "Encode raw PCM16LE mono 48k chunk as base64"}}])))))
+      (if (> (count chunk-base64) 1000000)
+        [413 {:ok false
+              :error {:type :validation
+                      :message "Audio payload too large"
+                      :hint "Chunk must be <= 1,000,000 base64 chars"}}]
+        (try
+          (let [bytes (pipewire/decode-base64 chunk-base64)
+                result (pipewire/push-audio-bytes! runtime bytes)]
+            (if (:ok result)
+              [200 result]
+              [409 result]))
+          (catch IllegalArgumentException _
+            [400 {:ok false
+                  :error {:type :validation
+                          :message "Invalid base64 audio chunk"
+                          :hint "Encode raw PCM16LE mono 48k chunk as base64"}}]))))))
 
 (defn- route-audio-precaution [state runtime body]
   (let [speaker-mode (some-> (:speaker-mode body) keyword)
@@ -300,10 +317,15 @@
         route [method path]
         body (parse-body exchange)]
     (try
-      (let [[status payload] (route-response route state runtime body)]
+      (if (:__invalid_json body)
+        (write-json! exchange 400 {:ok false
+                                   :error {:type :validation
+                                           :message "Invalid JSON body"
+                                           :hint "Send valid JSON payload"}})
+        (let [[status payload] (route-response route state runtime body)]
         (when (and (< status 500) (persistable-route? route))
           (save-config! state runtime))
-        (write-json! exchange status payload))
+          (write-json! exchange status payload)))
       (catch Throwable t
         (write-json! exchange 500
                      {:ok false

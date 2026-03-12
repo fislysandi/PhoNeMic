@@ -55,3 +55,13 @@ Scope: local daemon HTTP API, Electron preload bridge, browser bridge entrypoint
   2. hardened bridge argument validation,
   3. async API client path,
   4. sanitized error surfaces.
+
+## Implemented Hardening (Post-Review)
+
+- Added Electron preload payload validation and allowlists for:
+  - transport (`usb|adb|wifi|bluetooth`)
+  - speaker mode (`headphones|speakers|unknown`)
+  - peer input safety regex and length cap
+- Added daemon JSON-body validation guard (`400` for invalid JSON).
+- Added daemon `/audio/push` payload size limit (`413` on oversized chunks).
+- Tightened daemon `/connect` to return `400` on invalid connection input instead of always returning success envelopes.
