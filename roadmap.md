@@ -50,7 +50,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 ## Quality and Release
 
 - [ ] Integration tests for daemon routes and stream lifecycle
-- [ ] Failure-path tests (missing PipeWire, bad peer, service unavailable)
+- [x] Failure-path tests (missing PipeWire, bad peer, service unavailable)
 - [ ] Security hardening for local control APIs and shell bridges
 - [ ] Release checklist run and first public artifact cut
 
@@ -74,6 +74,6 @@ Progress tracker for Linux + Android phone-microphone readiness.
 - [ ] Android debug APK validated on physical device
 - [ ] Android release signing pipeline documented and reproducible
 - [ ] Integration tests cover daemon routes and stream lifecycle
-- [ ] Failure-path tests cover PipeWire missing/dead writer/invalid audio payloads
+- [x] Failure-path tests cover PipeWire missing/dead writer/invalid audio payloads
 - [ ] Security review completed for daemon local API and desktop bridge surface
 - [ ] Release checklist complete and first public artifact published
