@@ -21,7 +21,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 - [x] Guarded native callback bootstrap wired into start/stop lifecycle with status visibility
 - [x] Experimental pw_stream symbol-resolution scaffold with readiness reporting
 - [x] Experimental stream-object lifecycle scaffold state transitions with status telemetry
-- [ ] Persistent daemon state/config (`~/.config/phonemic/config.edn`)
+- [x] Persistent daemon state/config (`~/.config/phonemic/config.edn`)
 - [ ] Robust daemon conflict handling (single-instance lock + clearer diagnostics)
 
 ## Audio Transport (MVP First)
@@ -67,7 +67,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 - [ ] Wi-Fi end-to-end stream verified (Android mic -> daemon -> PipeWire virtual mic)
 - [x] Automatic writer recovery and single-retry on transient writer failure
 - [ ] Real Wi-Fi peer discovery implemented (no static peer list)
-- [ ] Persistent config/state implemented (`~/.config/phonemic/config.edn`)
+- [x] Persistent config/state implemented (`~/.config/phonemic/config.edn`)
 - [ ] Daemon single-instance lock and clear conflict error messaging
 - [ ] Feedback-loop precaution validated with real speakers/headphones scenarios
 - [ ] Linux packaging validated from clean environment (`AppImage` + `.deb`)

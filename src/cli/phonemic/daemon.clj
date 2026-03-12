@@ -1,0 +1,244 @@
+(ns phonemic.daemon
+  (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
+            [clojure.string :as str]
+            [phonemic.connection :as connection]
+            [phonemic.pipewire :as pipewire])
+  (:import (com.sun.net.httpserver HttpExchange HttpHandler HttpServer)
+           (java.io File)
+           (java.net InetSocketAddress)
+           (java.nio.charset StandardCharsets)))
+
+(defn- config-file-path []
+  (str (System/getProperty "user.home") "/.config/phonemic/config.edn"))
+
+(defn- ensure-config-dir! []
+  (let [file (File. (config-file-path))
+        parent (.getParentFile file)]
+    (when parent
+      (.mkdirs parent))))
+
+(defn- load-config []
+  (let [path (config-file-path)
+        file (File. path)]
+    (if (.exists file)
+      (try
+        (edn/read-string (slurp path))
+        (catch Throwable _
+          {}))
+      {})))
+
+(defn- save-config! [state runtime]
+  (let [config {:session {:selected-transport (:selected-transport @state)
+                          :peer (:peer @state)}
+                :precaution {:speaker-mode (:speaker-mode @runtime)
+                             :allow-loop-risk (:allow-loop-risk @runtime)}}]
+    (ensure-config-dir!)
+    (spit (config-file-path) (pr-str config))))
+
+(defn initial-state [config]
+  (let [session (connection/initial-session)
+        selected-transport (get-in config [:session :selected-transport])
+        peer (get-in config [:session :peer])]
+    (atom (cond-> session
+            selected-transport (assoc :selected-transport selected-transport)
+            peer (assoc :peer peer)))))
+
+(defn- initial-runtime [config]
+  (let [detected (pipewire/detect-speaker-mode)
+        backend-selection (pipewire/select-backend)
+        saved-speaker-mode (get-in config [:precaution :speaker-mode])
+        saved-loop-risk (get-in config [:precaution :allow-loop-risk])]
+    (atom {:module-id nil
+           :writer-process nil
+           :writer-backend nil
+           :audio-backend (:audio-backend backend-selection)
+           :native-info (:native backend-selection)
+           :native-init-info (:native-init backend-selection)
+           :speaker-mode (or saved-speaker-mode (:speaker-mode detected) :unknown)
+           :speaker-detect-source (if saved-speaker-mode :persisted (:source detected))
+           :allow-loop-risk (boolean saved-loop-risk)})))
+
+(defn- to-json-bytes [value]
+  (.getBytes (json/write-str value) StandardCharsets/UTF_8))
+
+(defn- parse-body [^HttpExchange exchange]
+  (let [raw (slurp (.getRequestBody exchange))]
+    (if (str/blank? raw) {} (json/read-str raw :key-fn keyword))))
+
+(defn- write-json! [^HttpExchange exchange status payload]
+  (let [bytes (to-json-bytes payload)]
+    (.add (.getResponseHeaders exchange) "Content-Type" "application/json")
+    (.sendResponseHeaders exchange status (long (alength bytes)))
+    (with-open [os (.getResponseBody exchange)]
+      (.write os bytes))))
+
+(defn- precaution-response [runtime]
+  {:precaution {:speaker-mode (:speaker-mode @runtime)
+                :speaker-detect-source (:speaker-detect-source @runtime)
+                :allow-loop-risk (:allow-loop-risk @runtime)}})
+
+(defn- session-response [state runtime]
+  (merge {:ok true :session @state}
+         (precaution-response runtime)
+         (pipewire/status runtime)))
+
+(defn- blocked-by-speaker-loop? [runtime]
+  (let [{:keys [speaker-mode allow-loop-risk]} @runtime]
+    (and (= speaker-mode :speakers)
+         (not allow-loop-risk))))
+
+(defn- speaker-loop-error [state runtime]
+  (merge {:ok false
+          :session @state
+          :error {:type :safety
+                  :message "Speaker feedback risk detected"
+                  :hint "Use headphones or set allow-loop-risk=true explicitly"}}
+         (precaution-response runtime)))
+
+(defn- route-connect [state body]
+  (let [transport (some-> (:transport body) keyword)
+        peer (:peer body)]
+    (swap! state connection/select-transport transport)
+    (swap! state connection/connect peer)
+    [200 {:ok true :session @state}]))
+
+(defn- route-disconnect [state runtime]
+  (swap! state connection/disconnect)
+  (pipewire/stop-audio-writer! runtime)
+  (pipewire/teardown-virtual-mic! runtime)
+  [200 (session-response state runtime)])
+
+(defn- route-start-stream [state runtime]
+  (swap! state connection/start-stream)
+  (cond
+    (blocked-by-speaker-loop? runtime)
+    (let [error-payload (speaker-loop-error state runtime)]
+      (swap! state assoc :streaming? false :error (:error error-payload))
+      [409 error-payload])
+
+    (not (:streaming? @state))
+    [400 {:ok false :session @state :error (:error @state)}]
+
+    :else
+    (let [audio-result (pipewire/ensure-virtual-mic! runtime)]
+      (if-not (:ok audio-result)
+        (do
+          (swap! state assoc :streaming? false :error (:error audio-result))
+          [500 {:ok false :session @state :error (:error audio-result)}])
+        (let [writer-result (pipewire/start-audio-writer! runtime)]
+          (if (:ok writer-result)
+            [200 (session-response state runtime)]
+            (do
+              (swap! state assoc :streaming? false :error (:error writer-result))
+              [500 {:ok false :session @state :error (:error writer-result)}])))))))
+
+(defn- route-stop-stream [state runtime]
+  (swap! state connection/stop-stream)
+  (pipewire/stop-audio-writer! runtime)
+  (pipewire/teardown-virtual-mic! runtime)
+  [200 (session-response state runtime)])
+
+(defn- route-audio-setup [state runtime]
+  (let [audio-result (pipewire/ensure-virtual-mic! runtime)]
+    (if (:ok audio-result)
+      [200 (session-response state runtime)]
+      [500 audio-result])))
+
+(defn- route-audio-push [runtime body]
+  (let [chunk-base64 (:pcm16le body)]
+    (if (str/blank? chunk-base64)
+      [400 {:ok false
+            :error {:type :validation
+                    :message "Missing pcm16le payload"
+                    :hint "Send base64 audio chunk in pcm16le field"}}]
+      (try
+        (let [bytes (pipewire/decode-base64 chunk-base64)
+              result (pipewire/push-audio-bytes! runtime bytes)]
+          (if (:ok result)
+            [200 result]
+            [409 result]))
+        (catch IllegalArgumentException _
+          [400 {:ok false
+                :error {:type :validation
+                        :message "Invalid base64 audio chunk"
+                        :hint "Encode raw PCM16LE mono 48k chunk as base64"}}])))))
+
+(defn- route-audio-precaution [state runtime body]
+  (let [speaker-mode (some-> (:speaker-mode body) keyword)
+        allow-loop-risk (boolean (:allow-loop-risk body))]
+    (if (contains? #{:headphones :speakers :unknown} speaker-mode)
+      (do
+        (swap! runtime assoc
+               :speaker-mode speaker-mode
+               :speaker-detect-source :manual
+               :allow-loop-risk allow-loop-risk)
+        [200 (session-response state runtime)])
+      [400 {:ok false
+            :error {:type :validation
+                    :message "Invalid speaker-mode"
+                    :hint "Use headphones, speakers, or unknown"}}])))
+
+(defn- route-audio-teardown [state runtime]
+  (pipewire/stop-audio-writer! runtime)
+  (let [audio-result (pipewire/teardown-virtual-mic! runtime)]
+    (if (:ok audio-result)
+      [200 (session-response state runtime)]
+      [500 audio-result])))
+
+(defn- route-status [state runtime]
+  [200 (session-response state runtime)])
+
+(defn- route-not-found []
+  [404 {:ok false :error {:type :route :message "Not found"}}])
+
+(defn- route-response [route state runtime body]
+  (cond
+    (= route ["POST" "/connect"]) (route-connect state body)
+    (= route ["POST" "/disconnect"]) (route-disconnect state runtime)
+    (= route ["POST" "/start-stream"]) (route-start-stream state runtime)
+    (= route ["POST" "/stop-stream"]) (route-stop-stream state runtime)
+    (= route ["POST" "/audio/setup"]) (route-audio-setup state runtime)
+    (= route ["POST" "/audio/push"]) (route-audio-push runtime body)
+    (= route ["POST" "/audio/precaution"]) (route-audio-precaution state runtime body)
+    (= route ["POST" "/audio/teardown"]) (route-audio-teardown state runtime)
+    (= route ["GET" "/status"]) (route-status state runtime)
+    :else (route-not-found)))
+
+(defn- persistable-route? [route]
+  (contains? #{["POST" "/connect"]
+               ["POST" "/disconnect"]
+               ["POST" "/audio/precaution"]}
+             route))
+
+(defn- handle! [state runtime ^HttpExchange exchange]
+  (let [path (.getPath (.getRequestURI exchange))
+        method (.getRequestMethod exchange)
+        route [method path]
+        body (parse-body exchange)]
+    (try
+      (let [[status payload] (route-response route state runtime body)]
+        (when (and (< status 500) (persistable-route? route))
+          (save-config! state runtime))
+        (write-json! exchange status payload))
+      (catch Throwable t
+        (write-json! exchange 500
+                     {:ok false
+                      :error {:type :internal
+                              :message "Daemon handler failure"
+                              :hint (.getMessage t)}})))))
+
+(defn start-server! [{:keys [host port]}]
+  (let [server (HttpServer/create (InetSocketAddress. ^String host (int port)) 0)
+        config (load-config)
+        state (initial-state config)
+        runtime (initial-runtime config)]
+    (.addShutdownHook (Runtime/getRuntime)
+                      (Thread. (fn []
+                                 (pipewire/stop-audio-writer! runtime)
+                                 (pipewire/teardown-virtual-mic! runtime)
+                                 (pipewire/shutdown-native-runtime!))))
+    (.createContext server "/" (reify HttpHandler (handle [_ exchange] (handle! state runtime exchange))))
+    (.setExecutor server nil)
+    (.start server)
+    server))
