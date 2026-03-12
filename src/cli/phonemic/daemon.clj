@@ -7,6 +7,7 @@
   (:import (com.sun.net.httpserver HttpExchange HttpHandler HttpServer)
            (java.io File)
            (java.net InetSocketAddress)
+           (java.nio ByteBuffer)
            (java.nio.charset StandardCharsets)))
 
 (defn- config-file-path []
@@ -17,6 +18,43 @@
         parent (.getParentFile file)]
     (when parent
       (.mkdirs parent))))
+
+(defn- lock-file-path []
+  (str (System/getProperty "user.home") "/.config/phonemic/daemon.lock"))
+
+(defn- release-daemon-lock! [lock-state]
+  (when lock-state
+    (try
+      (.release (:lock lock-state))
+      (catch Throwable _))
+    (try
+      (.close (:channel lock-state))
+      (catch Throwable _))
+    (try
+      (.close (:raf lock-state))
+      (catch Throwable _))))
+
+(defn- acquire-daemon-lock! [host port]
+  (ensure-config-dir!)
+  (let [path (lock-file-path)
+        raf (java.io.RandomAccessFile. path "rw")
+        channel (.getChannel raf)
+        lock (.tryLock channel)]
+    (if lock
+      (let [payload (str "pid=" (.pid (java.lang.ProcessHandle/current)) " host=" host " port=" port "\n")
+            bytes (.getBytes payload StandardCharsets/UTF_8)]
+        (.truncate channel 0)
+        (.position channel 0)
+        (.write channel (ByteBuffer/wrap bytes))
+        {:ok true
+         :lock-state {:raf raf :channel channel :lock lock :path path}})
+      (do
+        (.close channel)
+        (.close raf)
+        {:ok false
+         :error {:type :state
+                 :message "Daemon already running"
+                 :hint (str "Lock file busy at " path ". Stop existing daemon first.")}}))))
 
 (defn- load-config []
   (let [path (config-file-path)
@@ -229,16 +267,21 @@
                               :hint (.getMessage t)}})))))
 
 (defn start-server! [{:keys [host port]}]
-  (let [server (HttpServer/create (InetSocketAddress. ^String host (int port)) 0)
-        config (load-config)
-        state (initial-state config)
-        runtime (initial-runtime config)]
+  (let [lock-result (acquire-daemon-lock! host port)]
+    (when-not (:ok lock-result)
+      (throw (ex-info "daemon_lock_failed" (:error lock-result))))
+    (let [lock-state (:lock-state lock-result)
+          server (HttpServer/create (InetSocketAddress. ^String host (int port)) 0)
+          config (load-config)
+          state (initial-state config)
+          runtime (initial-runtime config)]
     (.addShutdownHook (Runtime/getRuntime)
                       (Thread. (fn []
                                  (pipewire/stop-audio-writer! runtime)
                                  (pipewire/teardown-virtual-mic! runtime)
-                                 (pipewire/shutdown-native-runtime!))))
+                                 (pipewire/shutdown-native-runtime!)
+                                 (release-daemon-lock! lock-state))))
     (.createContext server "/" (reify HttpHandler (handle [_ exchange] (handle! state runtime exchange))))
     (.setExecutor server nil)
     (.start server)
-    server))
+    server)))
