@@ -109,11 +109,10 @@
                                                     port))
       "audio-teardown" (print-json (json-request "POST" "/audio/teardown" {} host port))
       "discover-peers" (let [transport-id (keyword (or (:transport opts) "wifi"))]
-                         (print-json (json-request "POST" "/peers/discover" {:transport (name transport-id)} host port)))
+                          (print-json (json-request "POST" "/peers/discover" {:transport (name transport-id)} host port)))
       "peers" (let [transport-id (keyword (or (:transport opts) "wifi"))
-                     discovered (when (= :wifi transport-id)
-                                  (json-request "POST" "/peers/discover" {:transport "wifi"} host port))]
+                     discovered (json-request "POST" "/peers/discover" {:transport (name transport-id)} host port)]
                  (if (and discovered (:ok discovered))
-                   (print-json discovered)
-                   (print-json {:ok true :transport (name transport-id) :peers (transport/available-peers transport-id)})))
+                    (print-json discovered)
+                    (print-json {:ok true :transport (name transport-id) :peers (transport/available-peers transport-id)})))
       (usage))))

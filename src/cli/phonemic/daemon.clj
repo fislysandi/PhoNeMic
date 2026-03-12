@@ -140,19 +140,27 @@
                   :hint "Use headphones or set allow-loop-risk=true explicitly"}}
          (precaution-response runtime)))
 
+(declare ensure-transport-connectable)
+
 (defn- route-connect [state body]
   (let [transport (some-> (:transport body) keyword)
-        peer (:peer body)]
-    (swap! state connection/select-transport transport)
-    (swap! state connection/connect peer)
-    (if (:connected? @state)
-      [200 {:ok true :session @state}]
+        requested-peer (:peer body)
+        connectable (ensure-transport-connectable transport requested-peer)]
+    (if-not (:ok connectable)
       [400 {:ok false
             :session @state
-            :error (or (:error @state)
-                       {:type :validation
-                        :message "Connection failed"
-                        :hint "Check transport and peer values"})}])))
+            :error (:error connectable)}]
+      (let [peer (:peer connectable)]
+        (swap! state connection/select-transport transport)
+        (swap! state connection/connect peer)
+        (if (:connected? @state)
+          [200 {:ok true :session @state}]
+          [400 {:ok false
+                :session @state
+                :error (or (:error @state)
+                           {:type :validation
+                            :message "Connection failed"
+                            :hint "Check transport and peer values"})}])))))
 
 (defn- route-disconnect [state runtime]
   (swap! state connection/disconnect)
@@ -257,6 +265,114 @@
        sort
        vec))
 
+(defn- parse-adb-devices [output]
+  (->> (str/split-lines (or output ""))
+       (drop 1)
+       (keep (fn [line]
+               (let [trimmed (str/trim line)]
+                 (when-not (str/blank? trimmed)
+                   (let [[serial state] (str/split trimmed #"\s+" 3)]
+                     (when (and serial (= "device" state))
+                       serial))))))
+       distinct
+       sort
+       vec))
+
+(defn- discover-adb-devices []
+  (let [{:keys [exit out err]} (sh/sh "adb" "devices" "-l")
+        peers (if (zero? exit) (parse-adb-devices out) [])]
+    (if (zero? exit)
+      {:ok true :peers peers :source "adb-devices"}
+      {:ok false
+       :error {:type :network
+               :message "Failed to discover ADB devices"
+               :hint (or (some-> err str/trim not-empty)
+                         "Install adb and verify USB/ADB access")}})))
+
+(defn- discover-adb-peers []
+  (let [result (discover-adb-devices)]
+    (if (:ok result)
+      [200 {:ok true
+            :transport "adb"
+            :peers (:peers result)
+            :source (:source result)}]
+      [500 result])))
+
+(defn- discover-usb-peers []
+  (let [result (discover-adb-devices)]
+    (if-not (:ok result)
+      [500 result]
+      (let [usb-peers (->> (:peers result)
+                           (remove #(str/includes? % ":"))
+                           vec)]
+        [200 {:ok true
+              :transport "usb"
+              :peers usb-peers
+              :source "adb-devices"}]))))
+
+(defn- ensure-transport-connectable [transport peer]
+  (case transport
+    :usb
+    (let [result (discover-adb-devices)
+          usb-peers (when (:ok result)
+                      (->> (:peers result)
+                           (remove #(str/includes? % ":"))
+                           vec))]
+      (cond
+        (not (:ok result))
+        result
+
+        (seq usb-peers)
+        {:ok true :peer (or (some-> peer str/trim not-empty)
+                            (first usb-peers))}
+
+        :else
+        {:ok false
+         :error {:type :network
+                 :message "No USB Android device detected"
+                 :hint "Connect phone over USB and enable USB debugging"}}))
+
+    :adb
+    (let [value (some-> peer str/trim not-empty)
+          result (discover-adb-devices)]
+      (cond
+        (not (:ok result))
+        result
+
+        (and (str/blank? value) (seq (:peers result)))
+        {:ok true :peer (first (:peers result))}
+
+        (str/blank? value)
+        {:ok false
+         :error {:type :validation
+                 :message "ADB target is required"
+                 :hint "Provide a device serial or host:port"}}
+
+        (str/includes? value ":")
+        (let [{:keys [exit out err]} (sh/sh "adb" "connect" value)
+              text (str/lower-case (str out "\n" err))]
+          (if (and (zero? exit)
+                   (or (str/includes? text "connected to")
+                       (str/includes? text "already connected")))
+            {:ok true :peer value}
+            {:ok false
+             :error {:type :network
+                     :message "ADB connect failed"
+                     :hint (or (some-> err str/trim not-empty)
+                               (some-> out str/trim not-empty)
+                               "Verify adb tcp endpoint and pairing")}}))
+
+        (some #{value} (:peers result))
+        {:ok true :peer value}
+
+        :else
+        {:ok false
+         :error {:type :network
+                 :message "ADB device not available"
+                 :hint "Run adb devices and choose a connected serial"}}))
+
+    {:ok true :peer peer}))
+
 (defn- discover-wifi-peers [state]
   (let [{:keys [exit out err]} (sh/sh "ip" "neigh" "show")
         base-peers (if (zero? exit)
@@ -283,10 +399,12 @@
   (let [transport (some-> (:transport body) keyword)]
     (case transport
       :wifi (discover-wifi-peers state)
+      :adb (discover-adb-peers)
+      :usb (discover-usb-peers)
       [400 {:ok false
             :error {:type :validation
                     :message "Unsupported discovery transport"
-                    :hint "Use transport=wifi"}}])))
+                    :hint "Use transport=wifi|adb|usb"}}])))
 
 (defn- route-not-found []
   [404 {:ok false :error {:type :route :message "Not found"}}])

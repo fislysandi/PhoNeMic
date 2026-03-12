@@ -35,7 +35,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 ## Device Discovery
 
 - [x] Real Wi-Fi peer discovery (mDNS or local broadcast)
-- [ ] Real ADB/USB discovery and connect path
+- [x] Real ADB/USB discovery and connect path
 - [ ] Real Bluetooth discovery and connect path
 
 ## Platform Packaging
