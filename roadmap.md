@@ -75,5 +75,5 @@ Progress tracker for Linux + Android phone-microphone readiness.
 - [ ] Android release signing pipeline documented and reproducible
 - [x] Integration tests cover daemon routes and stream lifecycle
 - [x] Failure-path tests cover PipeWire missing/dead writer/invalid audio payloads
-- [ ] Security review completed for daemon local API and desktop bridge surface
+- [x] Security review completed for daemon local API and desktop bridge surface
 - [ ] Release checklist complete and first public artifact published
