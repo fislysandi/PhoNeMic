@@ -2,6 +2,11 @@
 
 Progress tracker for Linux + Android phone-microphone readiness.
 
+## Project Naming
+
+- Working name: `PhoNeMic`
+- Meaning: combines `phonema` and `phonemic` (double meaning).
+
 ## Foundation
 
 - [x] Reagent GUI with connect flow and transport selection
@@ -42,7 +47,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 
 - [x] Desktop shell scaffold (Electron)
 - [x] Android WebView shell scaffold
-- [ ] Linux AppImage build validated end-to-end
+- [x] Linux AppImage build validated end-to-end
 - [ ] Linux `.deb` build validated end-to-end
 - [ ] Android debug APK build validated end-to-end
 - [ ] Android release signing + reproducible build docs
