@@ -48,7 +48,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 - [x] Desktop shell scaffold (Electron)
 - [x] Android WebView shell scaffold
 - [x] Linux AppImage build validated end-to-end
-- [ ] Linux `.deb` build validated end-to-end
+- [x] Linux `.deb` build validated end-to-end
 - [ ] Android debug APK build validated end-to-end
 - [ ] Android release signing + reproducible build docs
 
