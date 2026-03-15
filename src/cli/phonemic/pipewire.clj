@@ -1,7 +1,8 @@
 (ns phonemic.pipewire
   (:require [clojure.java.shell :as sh]
-             [clojure.string :as str]
-             [phonemic.pipewire-native :as native])
+            [clojure.string :as str]
+            [phonemic.pipewire-lowlevel :as lowlevel]
+            [phonemic.pipewire-native :as native])
   (:import (java.io ByteArrayOutputStream OutputStream)
             (java.util Base64)))
 
@@ -157,15 +158,22 @@
 (defn status [runtime]
   (let [{:keys [module-id writer-process writer-backend audio-backend native-info native-init-info gain target-buffer-ms pending-bytes]} @runtime]
     (ok-result {:audio {:backend "pipewire-pulse"
-                         :audio-backend audio-backend
-                         :writer-backend writer-backend
+                          :audio-backend audio-backend
+                          :writer-backend writer-backend
                         :native-info native-info
-                         :native-init-info native-init-info
-                         :native-runtime-initialized? (native/initialized?)
-                         :native-runtime-state (native/state-snapshot)
-                         :gain (or gain 1.0)
-                         :target-buffer-ms (or target-buffer-ms 0)
-                         :buffered-bytes (if pending-bytes (alength ^bytes pending-bytes) 0)
+                          :native-init-info native-init-info
+                          :native-runtime-initialized? (native/initialized?)
+                          :native-runtime-state (native/state-snapshot)
+                          :native-lowlevel-comparison (try
+                                                       (lowlevel/compare-backends)
+                                                       (catch Throwable t
+                                                         {:ok false
+                                                          :error {:type :audio
+                                                                  :message "Low-level backend comparison failed"
+                                                                  :hint (.getMessage t)}}))
+                          :gain (or gain 1.0)
+                          :target-buffer-ms (or target-buffer-ms 0)
+                          :buffered-bytes (if pending-bytes (alength ^bytes pending-bytes) 0)
                          :virtual-mic-ready? (boolean module-id)
                          :module-id module-id
                          :writer-active? (and writer-process (.isAlive ^Process writer-process))}})))
