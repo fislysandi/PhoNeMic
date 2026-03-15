@@ -57,7 +57,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 - [x] Integration tests for daemon routes and stream lifecycle
 - [x] Failure-path tests (missing PipeWire, bad peer, service unavailable)
 - [x] Security hardening for local control APIs and shell bridges
-- [ ] Release checklist run and first public artifact cut
+- [x] Release checklist run and first public artifact cut
 
 ## Current Focus
 
