@@ -1,0 +1,9 @@
+ {:paths ["src/shared" "src/dev"]
+ :deps {org.clojure/clojure {:mvn/version "1.11.3"}
+        org.clojure/data.json {:mvn/version "2.5.0"}
+        net.java.dev.jna/jna {:mvn/version "5.14.0"}
+        org.suskalo/coffi {:mvn/version "1.0.615"}}
+ :aliases {:dev {:extra-paths ["src/ui" "public"]}
+           :cli {:extra-paths ["src/cli"]}
+           :coffi {:extra-paths ["src/cli"]
+                   :jvm-opts ["--enable-native-access=ALL-UNNAMED"]}}}
