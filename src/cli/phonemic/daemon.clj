@@ -70,6 +70,8 @@
 (defn- save-config! [state runtime]
   (let [config {:session {:selected-transport (:selected-transport @state)
                           :peer (:peer @state)}
+                :audio {:gain (:gain @runtime)
+                        :target-buffer-ms (:target-buffer-ms @runtime)}
                 :precaution {:speaker-mode (:speaker-mode @runtime)
                              :allow-loop-risk (:allow-loop-risk @runtime)}}]
     (ensure-config-dir!)
@@ -86,6 +88,8 @@
 (defn- initial-runtime [config]
   (let [detected (pipewire/detect-speaker-mode)
         backend-selection (pipewire/select-backend)
+        saved-gain (get-in config [:audio :gain])
+        saved-target-buffer-ms (get-in config [:audio :target-buffer-ms])
         saved-speaker-mode (get-in config [:precaution :speaker-mode])
         saved-loop-risk (get-in config [:precaution :allow-loop-risk])]
     (atom {:module-id nil
@@ -94,9 +98,12 @@
            :audio-backend (:audio-backend backend-selection)
            :native-info (:native backend-selection)
            :native-init-info (:native-init backend-selection)
-           :speaker-mode (or saved-speaker-mode (:speaker-mode detected) :unknown)
-           :speaker-detect-source (if saved-speaker-mode :persisted (:source detected))
-           :allow-loop-risk (boolean saved-loop-risk)})))
+            :gain (double (or saved-gain 1.0))
+            :target-buffer-ms (long (or saved-target-buffer-ms 0))
+            :pending-bytes nil
+            :speaker-mode (or saved-speaker-mode (:speaker-mode detected) :unknown)
+            :speaker-detect-source (if saved-speaker-mode :persisted (:source detected))
+            :allow-loop-risk (boolean saved-loop-risk)})))
 
 (defn- to-json-bytes [value]
   (.getBytes (json/write-str value) StandardCharsets/UTF_8))
@@ -249,6 +256,35 @@
     (if (:ok audio-result)
       [200 (session-response state runtime)]
       [500 audio-result])))
+
+(defn- valid-number? [value]
+  (number? value))
+
+(defn- route-audio-config [state runtime body]
+  (let [gain (:gain body)
+        target-buffer-ms (:target-buffer-ms body)]
+    (cond
+      (and (contains? body :gain) (not (valid-number? gain)))
+      [400 {:ok false
+            :error {:type :validation
+                    :message "Invalid gain"
+                    :hint "Use a numeric gain between 0.0 and 4.0"}}]
+
+      (and (contains? body :target-buffer-ms) (not (valid-number? target-buffer-ms)))
+      [400 {:ok false
+            :error {:type :validation
+                    :message "Invalid target-buffer-ms"
+                    :hint "Use a numeric latency buffer between 0 and 250 ms"}}]
+
+      :else
+      (do
+        (when (contains? body :gain)
+          (swap! runtime assoc :gain (pipewire/clamp-gain gain)))
+        (when (contains? body :target-buffer-ms)
+          (swap! runtime assoc
+                 :target-buffer-ms (pipewire/clamp-target-buffer-ms target-buffer-ms)
+                 :pending-bytes nil))
+        [200 (session-response state runtime)]))))
 
 (defn- route-status [state runtime]
   [200 (session-response state runtime)])
@@ -418,6 +454,7 @@
     (= route ["POST" "/audio/setup"]) (route-audio-setup state runtime)
     (= route ["POST" "/audio/push"]) (route-audio-push runtime body)
     (= route ["POST" "/audio/precaution"]) (route-audio-precaution state runtime body)
+    (= route ["POST" "/audio/config"]) (route-audio-config state runtime body)
     (= route ["POST" "/audio/teardown"]) (route-audio-teardown state runtime)
     (= route ["POST" "/peers/discover"]) (route-peers-discover state body)
     (= route ["GET" "/status"]) (route-status state runtime)
@@ -426,8 +463,9 @@
 (defn- persistable-route? [route]
   (contains? #{["POST" "/connect"]
                ["POST" "/disconnect"]
-               ["POST" "/audio/precaution"]}
-             route))
+               ["POST" "/audio/precaution"]
+               ["POST" "/audio/config"]}
+              route))
 
 (defn- handle! [state runtime ^HttpExchange exchange]
   (let [path (.getPath (.getRequestURI exchange))

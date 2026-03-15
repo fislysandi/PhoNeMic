@@ -1,9 +1,61 @@
 (ns phonemic.pipewire
   (:require [clojure.java.shell :as sh]
-            [clojure.string :as str]
-            [phonemic.pipewire-native :as native])
-  (:import (java.io OutputStream)
-           (java.util Base64)))
+             [clojure.string :as str]
+             [phonemic.pipewire-native :as native])
+  (:import (java.io ByteArrayOutputStream OutputStream)
+            (java.util Base64)))
+
+(def ^:private bytes-per-ms 96)
+
+(defn clamp-gain [value]
+  (-> (double value)
+      (max 0.0)
+      (min 4.0)))
+
+(defn clamp-target-buffer-ms [value]
+  (-> (long value)
+      (max 0)
+      (min 250)))
+
+(defn- byte-pair->sample [lo hi]
+  (short (bit-or (bit-and lo 0xff)
+                 (bit-shift-left (bit-and hi 0xff) 8))))
+
+(defn apply-gain [bytes gain]
+  (let [factor (clamp-gain gain)
+        source ^bytes bytes
+        out (byte-array (alength source))]
+    (loop [index 0]
+      (if (>= index (alength source))
+        out
+        (let [sample (byte-pair->sample (aget source index) (aget source (inc index)))
+              scaled (int (Math/round (* sample factor)))
+              clamped (max Short/MIN_VALUE (min Short/MAX_VALUE scaled))]
+          (aset-byte out index (byte (bit-and clamped 0xff)))
+          (aset-byte out (inc index) (byte (bit-and (unsigned-bit-shift-right clamped 8) 0xff)))
+          (recur (+ index 2)))))))
+
+(defn- concat-bytes [left right]
+  (let [output (ByteArrayOutputStream.)]
+    (.write output ^bytes left 0 (alength ^bytes left))
+    (.write output ^bytes right 0 (alength ^bytes right))
+    (.toByteArray output)))
+
+(defn process-audio-bytes [runtime bytes]
+  (let [{:keys [gain target-buffer-ms pending-bytes]} @runtime
+        processed (apply-gain bytes (or gain 1.0))
+        queued (if (and pending-bytes (pos? (alength ^bytes pending-bytes)))
+                 (concat-bytes pending-bytes processed)
+                 processed)
+        target-bytes (* bytes-per-ms (clamp-target-buffer-ms (or target-buffer-ms 0)))]
+    (if (and (pos? target-bytes) (< (alength ^bytes queued) target-bytes))
+      {:mode :deferred
+       :pending queued
+       :buffered-bytes (alength ^bytes queued)}
+      {:mode :flush
+       :pending nil
+       :bytes queued
+       :buffered-bytes (alength ^bytes queued)})))
 
 (defn- error-result [message hint]
   {:ok false
@@ -103,17 +155,20 @@
                     :sink sink-name})))))
 
 (defn status [runtime]
-  (let [{:keys [module-id writer-process writer-backend audio-backend native-info native-init-info]} @runtime]
+  (let [{:keys [module-id writer-process writer-backend audio-backend native-info native-init-info gain target-buffer-ms pending-bytes]} @runtime]
     (ok-result {:audio {:backend "pipewire-pulse"
-                        :audio-backend audio-backend
-                        :writer-backend writer-backend
+                         :audio-backend audio-backend
+                         :writer-backend writer-backend
                         :native-info native-info
-                        :native-init-info native-init-info
-                        :native-runtime-initialized? (native/initialized?)
-                        :native-runtime-state (native/state-snapshot)
-                        :virtual-mic-ready? (boolean module-id)
-                        :module-id module-id
-                        :writer-active? (and writer-process (.isAlive ^Process writer-process))}})))
+                         :native-init-info native-init-info
+                         :native-runtime-initialized? (native/initialized?)
+                         :native-runtime-state (native/state-snapshot)
+                         :gain (or gain 1.0)
+                         :target-buffer-ms (or target-buffer-ms 0)
+                         :buffered-bytes (if pending-bytes (alength ^bytes pending-bytes) 0)
+                         :virtual-mic-ready? (boolean module-id)
+                         :module-id module-id
+                         :writer-active? (and writer-process (.isAlive ^Process writer-process))}})))
 
 (defn decode-base64 [value]
   (.decode (Base64/getDecoder) ^String value))
@@ -158,9 +213,9 @@
 
 (defn- stop-shell-writer! [runtime]
   (if-let [process (:writer-process @runtime)]
-    (do
-      (try
-        (when (.isAlive ^Process process)
+      (do
+        (try
+          (when (.isAlive ^Process process)
           (.close ^OutputStream (.getOutputStream ^Process process))
           (.destroy ^Process process))
         (catch Exception _))
@@ -216,24 +271,30 @@
         first-attempt))))
 
 (defn push-audio-bytes! [runtime bytes]
-  (let [{:keys [writer-backend]} @runtime]
-    (cond
-      (= writer-backend :native)
-      (let [native-result (native/push-bytes! runtime bytes)]
-        (if (:ok native-result)
-          native-result
-          (if (:fallback native-result)
-            (let [shell-start (start-shell-writer! runtime)]
-              (if (:ok shell-start)
-                (push-shell-bytes-with-retry! runtime bytes)
-                shell-start))
-            native-result)))
+  (let [{:keys [writer-backend]} @runtime
+        {:keys [mode bytes pending buffered-bytes]} (process-audio-bytes runtime bytes)]
+    (swap! runtime assoc :pending-bytes pending)
+    (if (= mode :deferred)
+      (ok-result {:audio {:deferred true
+                          :buffered-bytes buffered-bytes
+                          :writer-backend writer-backend}})
+      (cond
+        (= writer-backend :native)
+        (let [native-result (native/push-bytes! runtime bytes)]
+          (if (:ok native-result)
+            (update native-result :audio assoc :deferred false :buffered-bytes buffered-bytes)
+            (if (:fallback native-result)
+              (let [shell-start (start-shell-writer! runtime)]
+                (if (:ok shell-start)
+                  (update (push-shell-bytes-with-retry! runtime bytes) :audio assoc :deferred false :buffered-bytes buffered-bytes)
+                  shell-start))
+              native-result)))
 
-      (= writer-backend :shell)
-      (push-shell-bytes-with-retry! runtime bytes)
+        (= writer-backend :shell)
+        (update (push-shell-bytes-with-retry! runtime bytes) :audio assoc :deferred false :buffered-bytes buffered-bytes)
 
-      :else
-      (error-result "Audio writer not initialized" "Start stream before pushing audio"))))
+        :else
+        (error-result "Audio writer not initialized" "Start stream before pushing audio")))))
 
 (defn ensure-virtual-mic! [runtime]
   (let [{:keys [module-id]} @runtime]

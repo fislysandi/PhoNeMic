@@ -54,6 +54,7 @@
   (println "  clojure -M:cli -m phonemic.cli start-stream")
   (println "  clojure -M:cli -m phonemic.cli stop-stream")
   (println "  clojure -M:cli -m phonemic.cli audio-setup")
+  (println "  clojure -M:cli -m phonemic.cli audio-config [--gain 1.0 --target-buffer-ms 0]")
   (println "  clojure -M:cli -m phonemic.cli audio-push --file /tmp/chunk.pcm")
   (println "  clojure -M:cli -m phonemic.cli audio-precaution --speaker-mode headphones|speakers|unknown [--allow-loop-risk false]")
   (println "  clojure -M:cli -m phonemic.cli audio-teardown")
@@ -85,6 +86,13 @@
       "start-stream" (print-json (json-request "POST" "/start-stream" {} host port))
       "stop-stream" (print-json (json-request "POST" "/stop-stream" {} host port))
       "audio-setup" (print-json (json-request "POST" "/audio/setup" {} host port))
+      "audio-config" (print-json (json-request "POST"
+                                                 "/audio/config"
+                                                 (cond-> {}
+                                                   (:gain opts) (assoc :gain (Double/parseDouble (:gain opts)))
+                                                   (:target-buffer-ms opts) (assoc :target-buffer-ms (Long/parseLong (:target-buffer-ms opts))))
+                                                 host
+                                                 port))
       "audio-push" (if-let [file-path (:file opts)]
                      (try
                        (print-json (json-request "POST"
