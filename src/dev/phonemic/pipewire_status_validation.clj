@@ -15,6 +15,7 @@
         status (pipewire/status runtime)]
     (assert! (contains? selection :lowlevel-selection) "Expected low-level selection nested in select-backend" selection)
     (assert! (= :jna (get-in selection [:lowlevel-selection :preferred])) "Expected select-backend diagnostics to prefer JNA on current host" selection)
+    (assert! (= :pipewire-lowlevel (get-in selection [:native :backend :source])) "Expected native probe to flow through pipewire_lowlevel" selection)
     (assert! (:ok status) "Expected pipewire status to succeed" status)
     (assert! (contains? (get-in status [:audio :native-lowlevel-comparison]) :ok) "Expected low-level comparison nested in pipewire status" status)
     (assert! (= :jna (get-in status [:audio :native-lowlevel-comparison :comparison :jna :version :backend])) "Expected JNA comparison details in pipewire status" status)

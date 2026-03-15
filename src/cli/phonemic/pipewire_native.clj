@@ -1,5 +1,6 @@
 (ns phonemic.pipewire-native
-  (:require [phonemic.pipewire-native-api :as native-api]))
+  (:require [phonemic.pipewire-lowlevel :as lowlevel]
+            [phonemic.pipewire-native-api :as native-api]))
 
 (defonce native-state
   (atom {:initialized? false
@@ -445,18 +446,20 @@
   (swap! native-state assoc :callbacks {}))
 
 (defn probe []
-  (try
-    (let [lib (native-api/load-pipewire-lib)
-          version (native-api/pw-get-library-version lib)]
+  (let [version-result (lowlevel/library-version :jna)]
+    (if (:ok version-result)
       {:ok true
        :backend {:mode :native
                  :library "pipewire-0.3"
-                 :version version}})
-    (catch Throwable t
+                 :version (:version version-result)
+                 :source :pipewire-lowlevel
+                 :backend-id (:backend version-result)}}
       {:ok false
        :error {:type :audio
                :message "Native PipeWire library unavailable"
-               :hint (.getMessage t)}})))
+               :hint (or (get-in version-result [:error :hint])
+                         (get-in version-result [:error :message])
+                         "Low-level PipeWire version probe failed")}})))
 
 (defn initialize! []
   (if (initialized?)
