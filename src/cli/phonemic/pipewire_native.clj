@@ -22,6 +22,9 @@
                             :trampolines-ready? false
                             :size 0
                             :callback-pointer-count 0
+                            :hook-prepared? false
+                            :hook-size 0
+                            :hook-alignment 0
                             :attach-enabled? false
                             :attach-eligible? false
                             :attach-execution-enabled? false
@@ -72,7 +75,7 @@
           :stream-object (:stream-object @native-state)
           :stream-scaffold (:stream-scaffold @native-state)
           :real-stream-enabled? (real-stream-enabled?)
-          :listener-layout (dissoc (:listener-layout @native-state) :memory)
+          :listener-layout (dissoc (:listener-layout @native-state) :memory :hook-memory)
           :write-buffer (dissoc (:write-buffer @native-state) :memory)
           :live-write (:live-write @native-state)
           :write-queue (update (:write-queue @native-state) :chunks count)
@@ -103,6 +106,9 @@
                   :trampolines-ready? false
                   :size 0
                   :callback-pointer-count 0
+                  :hook-prepared? false
+                  :hook-size 0
+                  :hook-alignment 0
                   :attach-enabled? (listener-attach-enabled?)
                   :attach-eligible? false
                   :attach-execution-enabled? (listener-attach-execution-enabled?)
@@ -121,6 +127,9 @@
                   :trampolines-ready? (:trampolines-ready? memory-result)
                   :size (:size memory-result)
                   :callback-pointer-count (count (remove nil? (vals (:callback-pointers memory-result))))
+                  :hook-prepared? false
+                  :hook-size 0
+                  :hook-alignment 0
                   :attach-enabled? (listener-attach-enabled?)
                   :attach-eligible? false
                   :attach-execution-enabled? (listener-attach-execution-enabled?)
@@ -129,6 +138,15 @@
                   :memory (:memory memory-result)}]
       (swap! native-state assoc :listener-layout result)
       result)))
+
+(defn prepare-listener-hook! []
+  (let [hook-result (native-api/prepare-spa-hook-memory!)]
+    (swap! native-state update :listener-layout assoc
+           :hook-prepared? true
+           :hook-size (:size hook-result)
+           :hook-alignment (:alignment hook-result)
+           :hook-memory (:memory hook-result))
+    (:listener-layout @native-state)))
 
 (defn listener-attach-eligible? [{:keys [stream-object listener-layout]}]
   (and (listener-attach-enabled?)
@@ -511,6 +529,9 @@
                                      :trampolines-ready? false
                                      :size 0
                                      :callback-pointer-count 0
+                                     :hook-prepared? false
+                                     :hook-size 0
+                                     :hook-alignment 0
                                      :attach-enabled? (listener-attach-enabled?)
                                      :attach-eligible? false
                                      :attach-execution-enabled? (listener-attach-execution-enabled?)
@@ -532,6 +553,7 @@
                                  :last-process-ms nil
                                  :last-write-plan nil})
           (prepare-listener-layout!)
+          (prepare-listener-hook!)
           (prepare-listener-attach!)
            (let [create-result (create-stream-object! stream-symbols)
                  connect-result (when (:ok create-result) (connect-stream-object!))]
@@ -617,6 +639,9 @@
                             :trampolines-ready? false
                             :size 0
                             :callback-pointer-count 0
+                            :hook-prepared? false
+                            :hook-size 0
+                            :hook-alignment 0
                             :attach-enabled? false
                             :attach-eligible? false
                             :attach-execution-enabled? false

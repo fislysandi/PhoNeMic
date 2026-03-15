@@ -29,6 +29,7 @@
 (def ^:private spa-chunk-flags-offset 12)
 
 (def pw-version-stream-events 2)
+(def spa-hook-size-64bit 64)
 
 (defn- pointer-null? [pointer]
   (or (nil? pointer)
@@ -209,6 +210,19 @@
      :process-offset (* 2 ptr)
      :destroy-offset (* 3 ptr)
      :size (* 4 ptr)}))
+
+(defn spa-hook-layout []
+  {:size spa-hook-size-64bit
+   :alignment (pointer-size)
+   :opaque? true})
+
+(defn prepare-spa-hook-memory! []
+  (let [{:keys [size alignment] :as layout} (spa-hook-layout)
+        memory (allocate-struct-buffer size)]
+    {:memory memory
+     :size size
+     :alignment alignment
+     :opaque? (:opaque? layout)}))
 
 (defn prepare-stream-events-memory! [{:keys [state-changed process destroy]}]
   (let [{:keys [version-offset state-changed-offset process-offset destroy-offset size]} (stream-events-layout)
