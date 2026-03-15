@@ -20,6 +20,8 @@
         drained-staged (do
                          (native/queue-chunk! (byte-array [9 8 7 6 5 4]))
                          (native/drain-and-stage! 4))
+        impossible-live (native/live-write-possible? :experimental-stream)
+        live-roundtrip (native/attempt-live-buffer-roundtrip!)
         write-ready (native/write-ready? {:ready? true :missing []})
         write-blocked (native/write-ready? {:ready? true :missing ["pw_stream_queue_buffer"]})]
     (assert! (= 8 (:bytes queued)) "Expected first queued byte count" queued)
@@ -32,6 +34,8 @@
     (assert! (= 4 (get-in (native/state-snapshot) [:write-buffer :last-write-size])) "Expected native buffer last-write-size update" (native/state-snapshot))
     (assert! (= 4 (:written-bytes drained-staged)) "Expected bounded drain-and-stage bytes" drained-staged)
     (assert! (:staged? drained-staged) "Expected drain-and-stage to stage bytes" drained-staged)
+    (assert! (false? impossible-live) "Expected placeholder handle to be non-live" {:possible impossible-live})
+    (assert! (false? (:attempted? live-roundtrip)) "Expected live roundtrip to skip without pointer handle" live-roundtrip)
     (assert! write-ready "Expected empty missing symbols to mark write-ready" {:write-ready write-ready})
     (assert! (false? write-blocked) "Expected missing write symbol to block write-ready" {:write-ready write-blocked})
     (native/stop-writer! nil)

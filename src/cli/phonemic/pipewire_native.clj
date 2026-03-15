@@ -18,6 +18,11 @@
           :write-buffer {:memory nil
                          :capacity 0
                          :last-write-size 0}
+          :live-write {:attempted? false
+                       :dequeued? false
+                       :queued? false
+                       :last-error nil
+                       :last-attempt-ms nil}
           :write-queue {:chunks []
                         :bytes 0
                         :processed-chunks 0
@@ -42,6 +47,7 @@
           :stream-object (:stream-object @native-state)
           :stream-scaffold (:stream-scaffold @native-state)
           :write-buffer (dissoc (:write-buffer @native-state) :memory)
+          :live-write (:live-write @native-state)
           :write-queue (update (:write-queue @native-state) :chunks count)
           :experimental-enabled? (experimental-enabled?)))
 
@@ -164,6 +170,39 @@
      :buffer-capacity (:buffer-capacity staged)
      :triggered? (boolean triggered)}))
 
+(defn live-write-possible? [stream-handle]
+  (native-api/pointer-handle? stream-handle))
+
+(defn attempt-live-buffer-roundtrip! []
+  (let [{:keys [stream-object]} @native-state
+        handle (:handle stream-object)]
+    (if-not (live-write-possible? handle)
+      (let [result {:attempted? false
+                    :dequeued? false
+                    :queued? false
+                    :last-error "No live PipeWire stream pointer available"
+                    :last-attempt-ms (now-ms)}]
+        (swap! native-state assoc :live-write result)
+        result)
+      (let [lib (native-api/load-pipewire-lib)
+            dequeued (native-api/dequeue-buffer-safe! lib handle)]
+        (if-not dequeued
+          (let [result {:attempted? true
+                        :dequeued? false
+                        :queued? false
+                        :last-error "pw_stream_dequeue_buffer returned nil"
+                        :last-attempt-ms (now-ms)}]
+            (swap! native-state assoc :live-write result)
+            result)
+          (let [queued? (boolean (native-api/queue-buffer-safe! lib handle dequeued))
+                result {:attempted? true
+                        :dequeued? true
+                        :queued? queued?
+                        :last-error (when-not queued? "pw_stream_queue_buffer failed")
+                        :last-attempt-ms (now-ms)}]
+            (swap! native-state assoc :live-write result)
+            result))))))
+
 (defn- create-stream-object! [symbols]
   (if (empty? (:missing symbols))
     (do
@@ -285,6 +324,11 @@
                   :write-buffer {:memory nil
                                  :capacity 0
                                  :last-write-size 0}
+                  :live-write {:attempted? false
+                               :dequeued? false
+                               :queued? false
+                               :last-error nil
+                               :last-attempt-ms nil}
                   :write-queue {:chunks []
                                 :bytes 0
                                 :processed-chunks 0
@@ -332,14 +376,18 @@
                :hint "Falling back to shell backend until dequeue/queue symbols resolve"}}
 
       :else
-      (let [queue-state (queue-chunk! bytes)]
+      (let [queue-state (queue-chunk! bytes)
+            live-write (attempt-live-buffer-roundtrip!)]
         {:ok true
          :audio {:writer-backend :native
                   :experimental true
                   :bytes-written (alength ^bytes bytes)
                   :queued-native-bytes (:bytes queue-state)
                   :queued-native-chunks (count (:chunks queue-state))
-                 :hint "Experimental native queue accepted chunk; bounded drain/write staging remains scaffolded"}}))))
+                  :native-live-write live-write
+                 :hint (if (:queued? live-write)
+                         "Experimental native stream API round-trip succeeded; spa_buffer fill is still pending"
+                         "Experimental native queue accepted chunk; live PipeWire buffer round-trip not available yet")}}))))
 
 (defn stop-writer! [_runtime]
   (swap! native-state assoc
@@ -357,6 +405,11 @@
          :write-buffer {:memory nil
                         :capacity 0
                         :last-write-size 0}
+         :live-write {:attempted? false
+                      :dequeued? false
+                      :queued? false
+                      :last-error nil
+                      :last-attempt-ms nil}
          :write-queue {:chunks []
                        :bytes 0
                        :processed-chunks 0

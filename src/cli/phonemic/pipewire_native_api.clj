@@ -54,6 +54,21 @@
     (pw-stream-trigger-process lib handle)
     true))
 
+(defn pw-stream-dequeue-buffer [^NativeLibrary lib ^Pointer stream]
+  (.invoke (get-fn lib "pw_stream_dequeue_buffer") Pointer (object-array [stream])))
+
+(defn pw-stream-queue-buffer [^NativeLibrary lib ^Pointer stream ^Pointer buffer]
+  (.invokeVoid (get-fn lib "pw_stream_queue_buffer") (object-array [stream buffer])))
+
+(defn dequeue-buffer-safe! [^NativeLibrary lib handle]
+  (when (pointer-handle? handle)
+    (pw-stream-dequeue-buffer lib handle)))
+
+(defn queue-buffer-safe! [^NativeLibrary lib handle buffer]
+  (when (and (pointer-handle? handle) (pointer-handle? buffer))
+    (pw-stream-queue-buffer lib handle buffer)
+    true))
+
 (defn make-process-callback [f]
   (reify Callback PwProcessCallback
     (invoke [_ data]
