@@ -1,0 +1,64 @@
+plugins {
+  id 'com.android.application'
+  id 'org.jetbrains.kotlin.android'
+}
+
+android {
+  namespace 'io.phonemic.shell'
+  compileSdk 34
+
+  defaultConfig {
+    applicationId "io.phonemic.shell"
+    minSdk 26
+    targetSdk 34
+    versionCode 1
+    versionName "0.1.0"
+  }
+
+  buildTypes {
+    debug {
+      applicationIdSuffix ".debug"
+      versionNameSuffix "-debug"
+    }
+    release {
+      minifyEnabled false
+      proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+    }
+  }
+
+  buildFeatures {
+    buildConfig true
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+
+  kotlinOptions {
+    jvmTarget = '17'
+  }
+}
+
+def webSource = file("${rootDir}/../public")
+def webTarget = file("${projectDir}/src/main/assets")
+
+tasks.register("copyWebAssets", Copy) {
+  from(webSource) {
+    include "index.html"
+    include "phonemic-bridge.js"
+    include "js/**"
+  }
+  into(webTarget)
+}
+
+tasks.named("preBuild") {
+  dependsOn("copyWebAssets")
+}
+
+dependencies {
+  implementation 'androidx.core:core-ktx:1.13.1'
+  implementation 'androidx.appcompat:appcompat:1.7.0'
+  implementation 'com.google.android.material:material:1.12.0'
+  implementation 'androidx.webkit:webkit:1.11.0'
+}
