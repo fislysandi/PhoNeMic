@@ -50,7 +50,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 - [x] Linux AppImage build validated end-to-end
 - [x] Linux `.deb` build validated end-to-end
 - [x] Android debug APK build validated end-to-end
-- [ ] Android release signing + reproducible build docs
+- [x] Android release signing + reproducible build docs
 
 ## Quality and Release
 
@@ -77,7 +77,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 - [x] Feedback-loop precaution validated with real speakers/headphones scenarios
 - [ ] Linux packaging validated from clean environment (`AppImage` + `.deb`)
 - [ ] Android debug APK validated on physical device
-- [ ] Android release signing pipeline documented and reproducible
+- [x] Android release signing pipeline documented and reproducible
 - [x] Integration tests cover daemon routes and stream lifecycle
 - [x] Failure-path tests cover PipeWire missing/dead writer/invalid audio payloads
 - [x] Security review completed for daemon local API and desktop bridge surface

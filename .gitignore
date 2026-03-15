@@ -49,3 +49,26 @@ Thumbs.db
 tmp/
 temp/
 .tmp/
+
+# ClojureScript / Node
+node_modules/
+.shadow-cljs/
+public/js/
+.cpcache/
+
+# Build outputs
+target/
+out/
+android-shell/build/
+android-shell/.gradle/
+android-shell/app/build/
+android-shell/local.properties
+android-shell/*.jks
+android-shell/*.keystore
+android-shell/*.pem
+android-shell/keystore.properties
+flatpak/.flatpak-builder/
+release/
+
+# Local backups
+.opencode.backup.*/
