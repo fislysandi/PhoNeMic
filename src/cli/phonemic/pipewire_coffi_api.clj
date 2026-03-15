@@ -5,6 +5,13 @@
 (def pw-version-stream-events 2)
 (def spa-hook-size-64bit 64)
 
+(def opaque-handle-kinds [:pipewire/main-loop
+                          :pipewire/loop
+                          :pipewire/properties
+                          :pipewire/stream
+                          :pipewire/hook
+                          :pipewire/events])
+
 (defn java-major-version []
   (let [raw (System/getProperty "java.specification.version" "0")
         normalized (if (str/starts-with? raw "1.")
@@ -97,6 +104,34 @@
   {:ok true
    :layouts {:pw-stream-events (stream-events-layout)
              :spa-hook (spa-hook-layout)}})
+
+(defn opaque-handle-layout [kind]
+  {:kind kind
+   :pointer-size 8
+   :opaque? true
+   :supported? (contains? (set opaque-handle-kinds) kind)})
+
+(defn opaque-handle-status []
+  {:ok true
+   :handles (into {}
+                  (map (fn [kind] [kind (opaque-handle-layout kind)]))
+                  opaque-handle-kinds)})
+
+(defn allocate-opaque-handle-memory! [kind]
+  (let [layout (opaque-handle-layout kind)]
+    (if-not (:supported? layout)
+      {:ok false
+       :error {:type :validation
+               :message "Unsupported Coffi opaque handle kind"
+               :hint (str "Use one of: " (str/join ", " (map name opaque-handle-kinds)))}}
+      (with-coffi-runtime
+        (fn [requirement]
+          (with-open [arena (coffi-confined-arena)]
+            (let [segment (coffi-alloc arena [:coffi.mem/array :coffi.mem/byte (:pointer-size layout)])]
+               {:ok true
+                :requirement requirement
+                :handle layout
+                :segment? (some? segment)})))))))
 
 (defn allocate-layout-memory! []
   (with-coffi-runtime
