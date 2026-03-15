@@ -9,11 +9,21 @@
   (let [queued (native/queue-chunk! (byte-array 8))
         _ (native/queue-chunk! (byte-array 4))
         processed (native/process-queued-chunk!)
+        partial (native/drain-queue-state {:chunks [(byte-array 8) (byte-array 4)]
+                                           :bytes 12
+                                           :processed-chunks 0
+                                           :processed-bytes 0
+                                           :last-process-ms nil
+                                           :last-write-plan nil}
+                                          10)
         write-ready (native/write-ready? {:ready? true :missing []})
         write-blocked (native/write-ready? {:ready? true :missing ["pw_stream_queue_buffer"]})]
     (assert! (= 8 (:bytes queued)) "Expected first queued byte count" queued)
-    (assert! (= 8 (:processed-bytes processed)) "Expected processed bytes to match dequeued chunk" processed)
-    (assert! (= 1 (:processed-chunks processed)) "Expected exactly one processed chunk" processed)
+    (assert! (= 12 (:processed-bytes processed)) "Expected processed bytes to match all queued bytes under default drain" processed)
+    (assert! (= 2 (:processed-chunks processed)) "Expected both queued chunks to drain under default process budget" processed)
+    (assert! (= 10 (:written-bytes partial)) "Expected bounded partial drain bytes" partial)
+    (assert! (= 1 (count (get-in partial [:write-queue :chunks]))) "Expected partial drain to keep only the remainder chunk" partial)
+    (assert! (= 2 (get-in partial [:write-queue :bytes])) "Expected remainder bytes after partial drain" partial)
     (assert! write-ready "Expected empty missing symbols to mark write-ready" {:write-ready write-ready})
     (assert! (false? write-blocked) "Expected missing write symbol to block write-ready" {:write-ready write-blocked})
     (native/stop-writer! nil)

@@ -19,7 +19,8 @@
                         :bytes 0
                         :processed-chunks 0
                         :processed-bytes 0
-                        :last-process-ms nil}
+                        :last-process-ms nil
+                        :last-write-plan nil}
           :callbacks {}}))
 
 (defn experimental-enabled? []
@@ -58,23 +59,67 @@
         (update :chunks conj bytes)
         (update :bytes + byte-count))))
 
-(defn- process-queue-state [write-queue]
-  (if-let [chunk (first (:chunks write-queue))]
-    (let [byte-count (alength ^bytes chunk)]
-      (-> write-queue
-          (assoc :chunks (vec (rest (:chunks write-queue)))
-                 :last-process-ms (now-ms))
-          (update :bytes #(max 0 (- % byte-count)))
-          (update :processed-chunks inc)
-          (update :processed-bytes + byte-count)))
-    (assoc write-queue :last-process-ms (now-ms))))
+(defn- merge-chunks [chunks total-bytes]
+  (let [output (byte-array total-bytes)]
+    (loop [remaining chunks
+           offset 0]
+      (if (empty? remaining)
+        output
+        (let [chunk ^bytes (first remaining)
+              length (alength chunk)]
+          (System/arraycopy chunk 0 output offset length)
+          (recur (rest remaining) (+ offset length)))))))
+
+(defn drain-queue-state [write-queue max-bytes]
+  (let [limit (max 0 (long max-bytes))
+        chunks (:chunks write-queue)]
+    (loop [remaining chunks
+           carried []
+           drained []
+           consumed 0
+           drained-chunks 0]
+      (if (or (empty? remaining) (>= consumed limit))
+        (let [drained-bytes (merge-chunks drained consumed)]
+          {:write-queue (-> write-queue
+                            (assoc :chunks (vec (concat carried remaining))
+                                   :last-process-ms (now-ms)
+                                   :last-write-plan {:requested-bytes limit
+                                                     :written-bytes consumed
+                                                     :drained-chunks drained-chunks})
+                            (update :bytes #(max 0 (- % consumed)))
+                            (update :processed-bytes + consumed)
+                            (update :processed-chunks + drained-chunks))
+           :written-bytes consumed
+           :drained-chunks drained-chunks
+           :drained-bytes drained-bytes})
+        (let [chunk ^bytes (first remaining)
+              available (- limit consumed)
+              length (alength chunk)]
+          (if (<= length available)
+            (recur (rest remaining)
+                   carried
+                   (conj drained chunk)
+                   (+ consumed length)
+                   (inc drained-chunks))
+            (let [prefix (byte-array available)
+                  suffix (byte-array (- length available))]
+              (System/arraycopy chunk 0 prefix 0 available)
+              (System/arraycopy chunk available suffix 0 (- length available))
+              (recur (rest remaining)
+                     (conj carried suffix)
+                     (if (pos? available) (conj drained prefix) drained)
+                     (+ consumed available)
+                     (if (pos? available) (inc drained-chunks) drained-chunks)))))))))
+
+(defn- process-queue-state [write-queue max-bytes]
+  (:write-queue (drain-queue-state write-queue max-bytes)))
 
 (defn queue-chunk! [bytes]
   (swap! native-state update :write-queue queue-chunk-state bytes)
   (:write-queue @native-state))
 
 (defn process-queued-chunk! []
-  (swap! native-state update :write-queue process-queue-state)
+  (swap! native-state update :write-queue process-queue-state 4096)
   (:write-queue @native-state))
 
 (defn- create-stream-object! [symbols]
@@ -199,7 +244,8 @@
                                 :bytes 0
                                 :processed-chunks 0
                                 :processed-bytes 0
-                                :last-process-ms nil})
+                                :last-process-ms nil
+                                :last-write-plan nil})
            (let [create-result (create-stream-object! stream-symbols)
                  connect-result (when (:ok create-result) (connect-stream-object!))]
              (when (and connect-result (not (:ok connect-result)))
@@ -248,7 +294,7 @@
                  :bytes-written (alength ^bytes bytes)
                  :queued-native-bytes (:bytes queue-state)
                  :queued-native-chunks (count (:chunks queue-state))
-                 :hint "Experimental native queue accepted chunk; RT dequeue/queue write remains scaffolded"}}))))
+                 :hint "Experimental native queue accepted chunk; bounded drain/write planning remains scaffolded"}}))))
 
 (defn stop-writer! [_runtime]
   (swap! native-state assoc
@@ -267,7 +313,8 @@
                        :bytes 0
                        :processed-chunks 0
                        :processed-bytes 0
-                       :last-process-ms nil})
+                       :last-process-ms nil
+                       :last-write-plan nil})
   (disconnect-stream-object!)
   (destroy-stream-object!)
   (clear-callbacks!)
