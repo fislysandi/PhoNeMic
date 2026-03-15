@@ -42,3 +42,17 @@
            {:ok true :backend :jna :initialized? false})
     :coffi (assoc (coffi/pw-deinit!) :backend :coffi)
     (invalid-backend backend)))
+
+(defn compare-backends []
+  (let [jna-version (library-version :jna)
+        coffi-version (library-version :coffi)
+        jna-init (init! :jna)
+        jna-deinit (when (:ok jna-init)
+                     (deinit! :jna jna-init))
+        coffi-init (init! :coffi)]
+    {:ok true
+     :comparison {:jna {:version jna-version
+                        :init jna-init
+                        :deinit jna-deinit}
+                  :coffi {:version coffi-version
+                          :init coffi-init}}}))
