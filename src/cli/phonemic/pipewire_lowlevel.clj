@@ -1,0 +1,44 @@
+(ns phonemic.pipewire-lowlevel
+  (:require [clojure.string :as str]
+            [phonemic.pipewire-coffi-api :as coffi]
+            [phonemic.pipewire-native-api :as jna]))
+
+(def supported-backends [:jna :coffi])
+
+(defn backend-status []
+  {:ok true
+   :backends {:jna {:supported? true}
+              :coffi (assoc (coffi/coffi-requirement)
+                            :supported? (coffi/coffi-supported-runtime?))}})
+
+(defn- invalid-backend [backend]
+  {:ok false
+   :error {:type :validation
+           :message "Unsupported PipeWire low-level backend"
+           :hint (str "Use one of: " (str/join ", " (map name supported-backends)))}
+   :backend backend})
+
+(defn library-version [backend]
+  (case backend
+    :jna (let [lib (jna/load-pipewire-lib)]
+           {:ok true
+            :backend :jna
+            :version (jna/pw-get-library-version lib)})
+    :coffi (assoc (coffi/pw-get-library-version) :backend :coffi)
+    (invalid-backend backend)))
+
+(defn init! [backend]
+  (case backend
+    :jna (let [lib (jna/load-pipewire-lib)]
+           (jna/pw-init lib)
+           {:ok true :backend :jna :initialized? true :library lib})
+    :coffi (assoc (coffi/pw-init!) :backend :coffi)
+    (invalid-backend backend)))
+
+(defn deinit! [backend context]
+  (case backend
+    :jna (let [lib (:library context)]
+           (jna/pw-deinit lib)
+           {:ok true :backend :jna :initialized? false})
+    :coffi (assoc (coffi/pw-deinit!) :backend :coffi)
+    (invalid-backend backend)))
