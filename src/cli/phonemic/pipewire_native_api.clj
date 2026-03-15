@@ -93,6 +93,35 @@
 (defn pw-stream-queue-buffer [^NativeLibrary lib ^Pointer stream ^Pointer buffer]
   (.invokeVoid (get-fn lib "pw_stream_queue_buffer") (object-array [stream buffer])))
 
+(defn pw-main-loop-new [^NativeLibrary lib]
+  (.invoke (get-fn lib "pw_main_loop_new") Pointer (object-array [nil])))
+
+(defn pw-main-loop-get-loop [^NativeLibrary lib ^Pointer main-loop]
+  (.invoke (get-fn lib "pw_main_loop_get_loop") Pointer (object-array [main-loop])))
+
+(defn pw-main-loop-destroy [^NativeLibrary lib ^Pointer main-loop]
+  (.invokeVoid (get-fn lib "pw_main_loop_destroy") (object-array [main-loop])))
+
+(defn pw-properties-new-basic [^NativeLibrary lib]
+  (.invoke (get-fn lib "pw_properties_new")
+           Pointer
+           (object-array ["media.type" "Audio"
+                          "media.category" "Playback"
+                          "media.role" "Music"
+                          nil])))
+
+(defn pw-stream-new-simple [^NativeLibrary lib ^Pointer loop ^Pointer props]
+  (.invoke (get-fn lib "pw_stream_new_simple")
+           Pointer
+           (object-array [loop
+                          "phonemic-native-experimental"
+                          props
+                          nil
+                          nil])))
+
+(defn pw-stream-destroy [^NativeLibrary lib ^Pointer stream]
+  (.invokeVoid (get-fn lib "pw_stream_destroy") (object-array [stream])))
+
 (defn dequeue-buffer-safe! [^NativeLibrary lib handle]
   (when (pointer-handle? handle)
     (pw-stream-dequeue-buffer lib handle)))
