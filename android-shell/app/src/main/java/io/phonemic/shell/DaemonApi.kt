@@ -47,6 +47,16 @@ class DaemonApi(private val target: DaemonTarget) {
             JSONObject().put("pcm16le", Base64.encodeToString(bytes, Base64.NO_WRAP)),
         )
 
+    fun reconnectWifiStream(peer: String): JSONObject {
+        val connectResult = connect("wifi", peer)
+        if (!connectResult.optBoolean("ok", false)) return connectResult
+
+        val setupResult = audioSetup()
+        if (!setupResult.optBoolean("ok", false)) return setupResult
+
+        return startStream()
+    }
+
     private fun postJson(path: String, body: JSONObject): JSONObject {
         val connection = (URL(target.baseUrl + path).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"

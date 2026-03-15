@@ -4,20 +4,49 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.util.Log
+import org.json.JSONObject
+import kotlin.math.min
+import kotlin.random.Random
+import java.io.IOException
+import java.util.ArrayDeque
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 private const val sampleRateHz = 48_000
 private const val minChunkBytes = 1_920
+private const val chunkDurationMs = 10
+private const val defaultJitterBufferMs = 60
+private const val maxRetryAttempts = 3
 
-class WifiAudioStreamer(private val daemonApi: DaemonApi) {
+internal fun jitterBufferChunkTarget(targetBufferMs: Int): Int =
+    maxOf(1, targetBufferMs / chunkDurationMs)
+
+internal fun retryDelayMs(attempt: Int): Long {
+    val cappedAttempt = maxOf(0, attempt)
+    val ceiling = min(1_200, 150 * (1 shl cappedAttempt))
+    return Random.nextLong(ceiling.toLong() + 1)
+}
+
+private data class PendingChunk(
+    val sequence: Long,
+    val payload: ByteArray,
+)
+
+class WifiAudioStreamer(
+    private val daemonApi: DaemonApi,
+    private val peer: String,
+) {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val jitterBuffer = ArrayDeque<PendingChunk>()
 
     @Volatile
     private var running = false
 
     @Volatile
     private var audioRecord: AudioRecord? = null
+
+    @Volatile
+    private var nextSequence = 0L
 
     fun start(): String? {
         if (running) return null
@@ -75,13 +104,18 @@ class WifiAudioStreamer(private val daemonApi: DaemonApi) {
 
     private fun streamLoop(record: AudioRecord, buffer: ByteArray) {
         try {
+            val targetChunks = jitterBufferChunkTarget(defaultJitterBufferMs)
             while (running) {
                 val read = record.read(buffer, 0, buffer.size)
                 if (read > 0) {
-                    val response = daemonApi.pushAudio(buffer.copyOf(read))
-                    if (!response.optBoolean("ok", false)) {
-                        Log.w("PhoNeMic", "Audio push failed: $response")
-                        running = false
+                    enqueueChunk(buffer.copyOf(read))
+                    while (running && jitterBuffer.size >= targetChunks) {
+                        val chunk = jitterBuffer.removeFirst()
+                        val response = daemonApi.pushAudio(chunk.payload)
+                        if (!response.optBoolean("ok", false) && !retryChunkWithReconnect(chunk, response)) {
+                            Log.w("PhoNeMic", "Audio push failed after retries: $response")
+                            running = false
+                        }
                     }
                 }
             }
@@ -90,8 +124,40 @@ class WifiAudioStreamer(private val daemonApi: DaemonApi) {
         } finally {
             runCatching { record.stop() }
             runCatching { record.release() }
+            jitterBuffer.clear()
             audioRecord = null
             running = false
+        }
+    }
+
+    private fun enqueueChunk(payload: ByteArray) {
+        jitterBuffer.addLast(PendingChunk(nextSequence++, payload))
+    }
+
+    private fun retryChunkWithReconnect(chunk: PendingChunk, failure: JSONObject): Boolean {
+        if (!isRetryableFailure(failure)) {
+            return false
+        }
+
+        repeat(maxRetryAttempts) { attempt ->
+            runCatching { Thread.sleep(retryDelayMs(attempt)) }
+            val reconnect = runCatching { daemonApi.reconnectWifiStream(peer) }.getOrNull()
+            if (reconnect?.optBoolean("ok", false) == true) {
+                val replay = runCatching { daemonApi.pushAudio(chunk.payload) }.getOrNull()
+                if (replay?.optBoolean("ok", false) == true) {
+                    return true
+                }
+            }
+        }
+
+        return false
+    }
+
+    private fun isRetryableFailure(response: JSONObject): Boolean {
+        val error = response.optJSONObject("error") ?: return true
+        return when (error.optString("type")) {
+            "validation", "safety" -> false
+            else -> true
         }
     }
 }

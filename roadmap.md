@@ -34,7 +34,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 - [x] Daemon audio chunk ingest endpoint (`/audio/push`) and PipeWire writer process
 - [ ] Native PipeWire writer implementation (replace shell fallback; experimental gate: `PHONEMIC_NATIVE_WRITER_EXPERIMENTAL=true`)
 - [ ] Wi-Fi audio streaming end-to-end (Android mic -> daemon -> PipeWire)
-- [ ] Jitter buffer + reconnection behavior for unstable networks
+- [x] Jitter buffer + reconnection behavior for unstable networks
 - [x] Basic latency and gain controls wired to real stream path
 
 ## Device Discovery

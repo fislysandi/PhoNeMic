@@ -16,9 +16,21 @@ import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewClientCompat
 import org.json.JSONObject
 
+private const val localAssetHost = "appassets.androidplatform.net"
+private const val localAssetPrefix = "/assets/"
+
+internal fun isTrustedLocalAssetUrl(scheme: String?, host: String?, path: String?): Boolean =
+    scheme == "https" &&
+        host == localAssetHost &&
+        path?.startsWith(localAssetPrefix) == true
+
+internal fun isTrustedLocalAssetUri(uri: Uri?): Boolean =
+    uri != null && isTrustedLocalAssetUrl(uri.scheme, uri.host, uri.path)
+
 class MainActivity : AppCompatActivity() {
     private var daemonApi: DaemonApi? = null
     private var wifiAudioStreamer: WifiAudioStreamer? = null
+    private var connectedWifiPeer: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,6 +64,14 @@ class MainActivity : AppCompatActivity() {
             request: WebResourceRequest,
         ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
 
+        @RequiresApi(24)
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+            !isTrustedLocalAssetUri(request.url)
+
+        @Suppress("DEPRECATION")
+        override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+            !isTrustedLocalAssetUri(Uri.parse(url))
+
         @Suppress("DEPRECATION")
         override fun shouldInterceptRequest(view: WebView, url: String): WebResourceResponse? =
             assetLoader.shouldInterceptRequest(Uri.parse(url))
@@ -82,6 +102,7 @@ class MainActivity : AppCompatActivity() {
                 val result = api.connect(transport, peer)
                 if (result.optBoolean("ok", false)) {
                     daemonApi = api
+                    connectedWifiPeer = peer
                 }
                 result.toString()
             } catch (error: Throwable) {
@@ -96,9 +117,11 @@ class MainActivity : AppCompatActivity() {
             return try {
                 val result = api.disconnect()
                 daemonApi = null
+                connectedWifiPeer = null
                 result.toString()
             } catch (error: Throwable) {
                 daemonApi = null
+                connectedWifiPeer = null
                 errorJson("network", "Disconnect failed", error.message ?: "Check daemon connectivity")
             }
         }
@@ -106,6 +129,8 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun startStream(): String {
             val api = daemonApi
+                ?: return errorJson("state", "Connect first", "Connect to a Wi-Fi daemon before streaming")
+            val peer = connectedWifiPeer
                 ?: return errorJson("state", "Connect first", "Connect to a Wi-Fi daemon before streaming")
 
             if (!hasRecordAudioPermission()) {
@@ -124,7 +149,7 @@ class MainActivity : AppCompatActivity() {
                 val start = api.startStream()
                 if (!start.optBoolean("ok", false)) return start.toString()
 
-                val streamer = WifiAudioStreamer(api)
+                val streamer = WifiAudioStreamer(api, peer)
                 val startError = streamer.start()
                 if (startError != null) {
                     api.stopStream()

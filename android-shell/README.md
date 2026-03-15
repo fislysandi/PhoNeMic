@@ -16,6 +16,7 @@ This directory contains the Android WebView shell that hosts the shared Reagent 
 Current MVP behavior:
 
 - Wi-Fi transport is wired end-to-end from Android mic capture to daemon `/audio/push`.
+- Android Wi-Fi streaming keeps a small upload jitter buffer and retries with reconnect on transient network failures.
 - USB, ADB, and Bluetooth bridge transport methods remain future work on Android.
 - First stream attempt asks for microphone permission if Android has not granted it yet.
 
