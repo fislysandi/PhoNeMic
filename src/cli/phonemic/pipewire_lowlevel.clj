@@ -56,3 +56,28 @@
                         :deinit jna-deinit}
                   :coffi {:version coffi-version
                           :init coffi-init}}}))
+
+(defn backend-readiness [comparison backend]
+  (case backend
+    :jna {:backend :jna
+          :ready? (and (get-in comparison [:comparison :jna :version :ok])
+                       (get-in comparison [:comparison :jna :init :ok]))
+          :reason nil}
+    :coffi (let [version-result (get-in comparison [:comparison :coffi :version])
+                 init-result (get-in comparison [:comparison :coffi :init])]
+             {:backend :coffi
+              :ready? (and (:ok version-result) (:ok init-result))
+              :reason (or (get-in version-result [:error :message])
+                          (get-in init-result [:error :message]))})
+    (assoc (invalid-backend backend) :ready? false)))
+
+(defn select-ready-backend [comparison]
+  (let [jna (backend-readiness comparison :jna)
+        coffi (backend-readiness comparison :coffi)]
+    {:ok true
+     :preferred (cond
+                  (:ready? coffi) :coffi
+                  (:ready? jna) :jna
+                  :else nil)
+     :backends {:jna jna
+                :coffi coffi}}))
