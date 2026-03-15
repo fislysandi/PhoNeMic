@@ -13,6 +13,12 @@ This directory contains the Android WebView shell that hosts the shared Reagent 
 - `disconnect()`
 - `startStream()` / `stopStream()`
 
+Current MVP behavior:
+
+- Wi-Fi transport is wired end-to-end from Android mic capture to daemon `/audio/push`.
+- USB, ADB, and Bluetooth bridge transport methods remain future work on Android.
+- First stream attempt asks for microphone permission if Android has not granted it yet.
+
 Return shape (stringified JSON):
 
 ```json
