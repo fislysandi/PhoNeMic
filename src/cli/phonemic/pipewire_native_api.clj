@@ -1,5 +1,5 @@
 (ns phonemic.pipewire-native-api
-  (:import (com.sun.jna Callback Function Memory Native NativeLibrary Pointer)))
+  (:import (com.sun.jna Callback CallbackReference Function Memory Native NativeLibrary Pointer)))
 
 (definterface PwProcessCallback
   (invoke [data]))
@@ -9,24 +9,26 @@
 
 (def chunk-empty-flag 1)
 
-(def ^:private pointer-size Native/POINTER_SIZE)
+(def ^:private native-pointer-size Native/POINTER_SIZE)
 
 (def ^:private pw-buffer-buffer-offset 0)
-(def ^:private pw-buffer-user-data-offset pointer-size)
-(def ^:private pw-buffer-size-offset (* 2 pointer-size))
+(def ^:private pw-buffer-user-data-offset native-pointer-size)
+(def ^:private pw-buffer-size-offset (* 2 native-pointer-size))
 (def ^:private pw-buffer-requested-offset (+ pw-buffer-size-offset 8))
 
 (def ^:private spa-buffer-n-datas-offset 4)
-(def ^:private spa-buffer-datas-offset (+ 8 pointer-size))
+(def ^:private spa-buffer-datas-offset (+ 8 native-pointer-size))
 
 (def ^:private spa-data-maxsize-offset 24)
 (def ^:private spa-data-data-offset 32)
-(def ^:private spa-data-chunk-offset (+ spa-data-data-offset pointer-size))
+(def ^:private spa-data-chunk-offset (+ spa-data-data-offset native-pointer-size))
 
 (def ^:private spa-chunk-offset-offset 0)
 (def ^:private spa-chunk-size-offset 4)
 (def ^:private spa-chunk-stride-offset 8)
 (def ^:private spa-chunk-flags-offset 12)
+
+(def pw-version-stream-events 2)
 
 (defn- pointer-null? [pointer]
   (or (nil? pointer)
@@ -35,9 +37,11 @@
 (defn allocate-struct-buffer [size]
   (Memory. (long size)))
 
+(defn pointer-size [] native-pointer-size)
+
 (defn pw-buffer-size [] (+ pw-buffer-requested-offset 16))
-(defn spa-buffer-size [] (+ spa-buffer-datas-offset pointer-size))
-(defn spa-data-size [] (+ spa-data-chunk-offset pointer-size))
+(defn spa-buffer-size [] (+ spa-buffer-datas-offset native-pointer-size))
+(defn spa-data-size [] (+ spa-data-chunk-offset native-pointer-size))
 (defn spa-chunk-size [] 16)
 
 (defn load-pipewire-lib []
@@ -122,6 +126,15 @@
 (defn pw-stream-destroy [^NativeLibrary lib ^Pointer stream]
   (.invokeVoid (get-fn lib "pw_stream_destroy") (object-array [stream])))
 
+(defn callback-pointer [callback]
+  (CallbackReference/getFunctionPointer ^Callback callback))
+
+(defn safe-callback-pointer [callback]
+  (try
+    {:ok true :pointer (callback-pointer callback)}
+    (catch Throwable t
+      {:ok false :pointer nil :error (.getMessage t)})))
+
 (defn dequeue-buffer-safe! [^NativeLibrary lib handle]
   (when (pointer-handle? handle)
     (pw-stream-dequeue-buffer lib handle)))
@@ -186,12 +199,42 @@
      :data data
      :buffer buffer}))
 
+(defn stream-events-layout []
+  (let [ptr (pointer-size)]
+    {:version-offset 0
+     :state-changed-offset (* 1 ptr)
+     :process-offset (* 2 ptr)
+     :destroy-offset (* 3 ptr)
+     :size (* 4 ptr)}))
+
+(defn prepare-stream-events-memory! [{:keys [state-changed process destroy]}]
+  (let [{:keys [version-offset state-changed-offset process-offset destroy-offset size]} (stream-events-layout)
+        memory (allocate-struct-buffer size)
+        state-result (safe-callback-pointer state-changed)
+        process-result (safe-callback-pointer process)
+        destroy-result (safe-callback-pointer destroy)
+        state-ptr (:pointer state-result)
+        process-ptr (:pointer process-result)
+        destroy-ptr (:pointer destroy-result)
+        errors (vec (keep :error [state-result process-result destroy-result]))]
+    (.setInt ^Pointer memory version-offset pw-version-stream-events)
+    (.setPointer ^Pointer memory state-changed-offset state-ptr)
+    (.setPointer ^Pointer memory process-offset process-ptr)
+    (.setPointer ^Pointer memory destroy-offset destroy-ptr)
+    {:memory memory
+     :size size
+     :trampolines-ready? (empty? errors)
+     :errors errors
+     :callback-pointers {:state-changed state-ptr
+                         :process process-ptr
+                         :destroy destroy-ptr}}))
+
 (defn make-process-callback [f]
-  (reify Callback PwProcessCallback
-    (invoke [_ data]
+  (proxy [Object Callback] []
+    (callback [data]
       (f data))))
 
 (defn make-state-changed-callback [f]
-  (reify Callback PwStateChangedCallback
-    (invoke [_ data old-state new-state error]
+  (proxy [Object Callback] []
+    (callback [data old-state new-state error]
       (f data old-state new-state error))))

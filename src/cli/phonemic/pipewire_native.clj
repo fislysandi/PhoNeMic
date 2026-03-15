@@ -16,6 +16,13 @@
                             :missing []
                             :found []
                             :write-ready? false}
+          :listener-layout {:enabled? false
+                            :prepared? false
+                            :attached? false
+                            :trampolines-ready? false
+                            :size 0
+                            :callback-pointer-count 0
+                            :last-error nil}
           :write-buffer {:memory nil
                          :capacity 0
                          :last-write-size 0}
@@ -39,6 +46,9 @@
 (defn real-stream-enabled? []
   (= "true" (System/getenv "PHONEMIC_NATIVE_REAL_STREAM_EXPERIMENTAL")))
 
+(defn listener-layout-enabled? []
+  (= "true" (System/getenv "PHONEMIC_NATIVE_LISTENER_LAYOUT_EXPERIMENTAL")))
+
 (defn initialized? []
   (:initialized? @native-state))
 
@@ -52,6 +62,7 @@
           :stream-object (:stream-object @native-state)
           :stream-scaffold (:stream-scaffold @native-state)
           :real-stream-enabled? (real-stream-enabled?)
+          :listener-layout (dissoc (:listener-layout @native-state) :memory)
           :write-buffer (dissoc (:write-buffer @native-state) :memory)
           :live-write (:live-write @native-state)
           :write-queue (update (:write-queue @native-state) :chunks count)
@@ -73,6 +84,33 @@
   (swap! native-state update :stream-object
          (fn [stream-object]
            (stream-state-transition stream-object state (:handle stream-object)))))
+
+(defn prepare-listener-layout! []
+  (if-not (listener-layout-enabled?)
+    (let [result {:enabled? false
+                  :prepared? false
+                  :attached? false
+                  :trampolines-ready? false
+                  :size 0
+                  :callback-pointer-count 0
+                  :last-error "Listener layout gate disabled"}]
+      (swap! native-state assoc :listener-layout result)
+      result)
+    (let [callbacks (:callbacks @native-state)
+          memory-result (native-api/prepare-stream-events-memory!
+                         {:state-changed (:state-changed callbacks)
+                          :process (:process callbacks)
+                          :destroy (or (:destroy callbacks) (:state-changed callbacks))})
+          result {:enabled? true
+                  :prepared? true
+                  :attached? false
+                  :trampolines-ready? (:trampolines-ready? memory-result)
+                  :size (:size memory-result)
+                  :callback-pointer-count (count (remove nil? (vals (:callback-pointers memory-result))))
+                  :last-error (first (:errors memory-result))
+                  :memory (:memory memory-result)}]
+      (swap! native-state assoc :listener-layout result)
+      result)))
 
 (defn- create-real-stream-resources! [lib]
   (let [main-loop (native-api/pw-main-loop-new lib)
@@ -383,16 +421,25 @@
                               (native-api/make-process-callback (fn [_data] (drain-and-stage! 4096))))
           (register-callback! :state-changed
                               (native-api/make-state-changed-callback
-                               (fn [_data _old-state _new-state _error] nil)))
+                                (fn [_data _old-state _new-state _error] nil)))
+          (register-callback! :destroy
+                              (native-api/make-process-callback (fn [_data] nil)))
           (swap! native-state assoc
-                 :writer-running? true
-                 :writer-error nil
+                  :writer-running? true
+                  :writer-error nil
                   :main-loop :experimental-placeholder
-                  :thread nil
-                  :stream-scaffold scaffold
-                  :write-buffer {:memory nil
-                                 :capacity 0
-                                 :last-write-size 0}
+                   :thread nil
+                   :stream-scaffold scaffold
+                   :listener-layout {:enabled? (listener-layout-enabled?)
+                                     :prepared? false
+                                     :attached? false
+                                     :trampolines-ready? false
+                                     :size 0
+                                     :callback-pointer-count 0
+                                     :last-error nil}
+                   :write-buffer {:memory nil
+                                  :capacity 0
+                                  :last-write-size 0}
                   :live-write {:attempted? false
                                :dequeued? false
                                :filled? false
@@ -403,8 +450,9 @@
                                 :bytes 0
                                 :processed-chunks 0
                                 :processed-bytes 0
-                                :last-process-ms nil
-                                :last-write-plan nil})
+                                 :last-process-ms nil
+                                 :last-write-plan nil})
+          (prepare-listener-layout!)
            (let [create-result (create-stream-object! stream-symbols)
                  connect-result (when (:ok create-result) (connect-stream-object!))]
              (when (and connect-result (not (:ok connect-result)))
@@ -479,13 +527,20 @@
                           :handle nil
                           :real-handle? false
                           :last-transition (now-ms)}
-         :stream-scaffold {:ready? false
-                           :missing []
-                           :found []
-                            :write-ready? false}
-         :write-buffer {:memory nil
-                        :capacity 0
-                        :last-write-size 0}
+          :stream-scaffold {:ready? false
+                            :missing []
+                            :found []
+                             :write-ready? false}
+          :listener-layout {:enabled? false
+                            :prepared? false
+                            :attached? false
+                            :trampolines-ready? false
+                            :size 0
+                            :callback-pointer-count 0
+                            :last-error nil}
+          :write-buffer {:memory nil
+                         :capacity 0
+                         :last-write-size 0}
          :live-write {:attempted? false
                       :dequeued? false
                       :filled? false
