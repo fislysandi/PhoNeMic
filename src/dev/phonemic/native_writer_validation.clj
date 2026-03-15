@@ -16,6 +16,10 @@
                                            :last-process-ms nil
                                            :last-write-plan nil}
                                           10)
+        staged (native/stage-drained-bytes! (byte-array [1 2 3 4]) 4)
+        drained-staged (do
+                         (native/queue-chunk! (byte-array [9 8 7 6 5 4]))
+                         (native/drain-and-stage! 4))
         write-ready (native/write-ready? {:ready? true :missing []})
         write-blocked (native/write-ready? {:ready? true :missing ["pw_stream_queue_buffer"]})]
     (assert! (= 8 (:bytes queued)) "Expected first queued byte count" queued)
@@ -24,6 +28,10 @@
     (assert! (= 10 (:written-bytes partial)) "Expected bounded partial drain bytes" partial)
     (assert! (= 1 (count (get-in partial [:write-queue :chunks]))) "Expected partial drain to keep only the remainder chunk" partial)
     (assert! (= 2 (get-in partial [:write-queue :bytes])) "Expected remainder bytes after partial drain" partial)
+    (assert! (:staged? staged) "Expected staged write result" staged)
+    (assert! (= 4 (get-in (native/state-snapshot) [:write-buffer :last-write-size])) "Expected native buffer last-write-size update" (native/state-snapshot))
+    (assert! (= 4 (:written-bytes drained-staged)) "Expected bounded drain-and-stage bytes" drained-staged)
+    (assert! (:staged? drained-staged) "Expected drain-and-stage to stage bytes" drained-staged)
     (assert! write-ready "Expected empty missing symbols to mark write-ready" {:write-ready write-ready})
     (assert! (false? write-blocked) "Expected missing write symbol to block write-ready" {:write-ready write-blocked})
     (native/stop-writer! nil)

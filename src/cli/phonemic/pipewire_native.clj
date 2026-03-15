@@ -15,6 +15,9 @@
                             :missing []
                             :found []
                             :write-ready? false}
+          :write-buffer {:memory nil
+                         :capacity 0
+                         :last-write-size 0}
           :write-queue {:chunks []
                         :bytes 0
                         :processed-chunks 0
@@ -38,6 +41,7 @@
           :callback-keys (-> @native-state :callbacks keys vec)
           :stream-object (:stream-object @native-state)
           :stream-scaffold (:stream-scaffold @native-state)
+          :write-buffer (dissoc (:write-buffer @native-state) :memory)
           :write-queue (update (:write-queue @native-state) :chunks count)
           :experimental-enabled? (experimental-enabled?)))
 
@@ -121,6 +125,44 @@
 (defn process-queued-chunk! []
   (swap! native-state update :write-queue process-queue-state 4096)
   (:write-queue @native-state))
+
+(defn ensure-write-buffer! [size]
+  (let [required (long (max 1 size))
+        current (:write-buffer @native-state)]
+    (if (>= (:capacity current) required)
+      current
+      (let [memory (native-api/allocate-native-buffer required)
+            next-buffer {:memory memory
+                         :capacity required
+                         :last-write-size 0}]
+        (swap! native-state assoc :write-buffer next-buffer)
+        next-buffer))))
+
+(defn stage-drained-bytes! [drained-bytes written-bytes]
+  (if (zero? written-bytes)
+    {:ok true :staged? false :written-bytes 0}
+    (let [{:keys [memory]} (ensure-write-buffer! written-bytes)]
+      (native-api/write-buffer! memory drained-bytes written-bytes)
+      (swap! native-state assoc-in [:write-buffer :last-write-size] written-bytes)
+      {:ok true
+       :staged? true
+       :written-bytes written-bytes
+       :buffer-capacity (get-in @native-state [:write-buffer :capacity])})))
+
+(defn drain-and-stage! [max-bytes]
+  (let [{:keys [write-queue stream-object]} @native-state
+        {:keys [write-queue written-bytes drained-chunks drained-bytes]} (drain-queue-state write-queue max-bytes)
+        staged (stage-drained-bytes! drained-bytes written-bytes)
+        triggered (when (and (:staged? staged)
+                             (native-api/pointer-handle? (:handle stream-object)))
+                    (native-api/trigger-process-safe! (native-api/load-pipewire-lib) (:handle stream-object)))]
+    (swap! native-state assoc :write-queue write-queue)
+    {:write-queue write-queue
+     :written-bytes written-bytes
+     :drained-chunks drained-chunks
+     :staged? (:staged? staged)
+     :buffer-capacity (:buffer-capacity staged)
+     :triggered? (boolean triggered)}))
 
 (defn- create-stream-object! [symbols]
   (if (empty? (:missing symbols))
@@ -230,7 +272,7 @@
                         :write-ready? (write-ready? {:ready? (empty? combined-missing)
                                                     :missing combined-missing})}]
           (register-callback! :process
-                              (native-api/make-process-callback (fn [_data] (process-queued-chunk!))))
+                              (native-api/make-process-callback (fn [_data] (drain-and-stage! 4096))))
           (register-callback! :state-changed
                               (native-api/make-state-changed-callback
                                (fn [_data _old-state _new-state _error] nil)))
@@ -240,6 +282,9 @@
                   :main-loop :experimental-placeholder
                   :thread nil
                   :stream-scaffold scaffold
+                  :write-buffer {:memory nil
+                                 :capacity 0
+                                 :last-write-size 0}
                   :write-queue {:chunks []
                                 :bytes 0
                                 :processed-chunks 0
@@ -290,11 +335,11 @@
       (let [queue-state (queue-chunk! bytes)]
         {:ok true
          :audio {:writer-backend :native
-                 :experimental true
-                 :bytes-written (alength ^bytes bytes)
-                 :queued-native-bytes (:bytes queue-state)
-                 :queued-native-chunks (count (:chunks queue-state))
-                 :hint "Experimental native queue accepted chunk; bounded drain/write planning remains scaffolded"}}))))
+                  :experimental true
+                  :bytes-written (alength ^bytes bytes)
+                  :queued-native-bytes (:bytes queue-state)
+                  :queued-native-chunks (count (:chunks queue-state))
+                 :hint "Experimental native queue accepted chunk; bounded drain/write staging remains scaffolded"}}))))
 
 (defn stop-writer! [_runtime]
   (swap! native-state assoc
@@ -307,8 +352,11 @@
                           :last-transition (now-ms)}
          :stream-scaffold {:ready? false
                            :missing []
-                            :found []
+                           :found []
                             :write-ready? false}
+         :write-buffer {:memory nil
+                        :capacity 0
+                        :last-write-size 0}
          :write-queue {:chunks []
                        :bytes 0
                        :processed-chunks 0
