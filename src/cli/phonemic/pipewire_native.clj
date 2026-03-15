@@ -10,6 +10,7 @@
          :thread nil
           :stream-object {:state :idle
                           :handle nil
+                          :real-handle? false
                           :last-transition nil}
           :stream-scaffold {:ready? false
                             :missing []
@@ -35,6 +36,9 @@
 (defn experimental-enabled? []
   (= "true" (System/getenv "PHONEMIC_NATIVE_WRITER_EXPERIMENTAL")))
 
+(defn real-stream-enabled? []
+  (= "true" (System/getenv "PHONEMIC_NATIVE_REAL_STREAM_EXPERIMENTAL")))
+
 (defn initialized? []
   (:initialized? @native-state))
 
@@ -47,6 +51,7 @@
           :callback-keys (-> @native-state :callbacks keys vec)
           :stream-object (:stream-object @native-state)
           :stream-scaffold (:stream-scaffold @native-state)
+          :real-stream-enabled? (real-stream-enabled?)
           :write-buffer (dissoc (:write-buffer @native-state) :memory)
           :live-write (:live-write @native-state)
           :write-queue (update (:write-queue @native-state) :chunks count)
@@ -55,10 +60,32 @@
 (defn- now-ms []
   (System/currentTimeMillis))
 
+(defn stream-state-transition [stream-object state handle]
+  {:state state
+   :handle handle
+   :real-handle? (native-api/pointer-handle? handle)
+   :last-transition (now-ms)})
+
 (defn- set-stream-state! [state handle]
-  (swap! native-state assoc :stream-object {:state state
-                                            :handle handle
-                                            :last-transition (now-ms)}))
+  (swap! native-state assoc :stream-object (stream-state-transition (:stream-object @native-state) state handle)))
+
+(defn- preserve-stream-handle! [state]
+  (swap! native-state update :stream-object
+         (fn [stream-object]
+           (stream-state-transition stream-object state (:handle stream-object)))))
+
+(defn- create-real-stream-resources! [lib]
+  (let [main-loop (native-api/pw-main-loop-new lib)
+        loop-handle (when (native-api/pointer-handle? main-loop)
+                      (native-api/pw-main-loop-get-loop lib main-loop))
+        props (when (native-api/pointer-handle? loop-handle)
+                (native-api/pw-properties-new-basic lib))
+        stream (when (native-api/pointer-handle? props)
+                 (native-api/pw-stream-new-simple lib loop-handle props))]
+    {:main-loop main-loop
+     :loop-handle loop-handle
+     :props props
+     :stream stream}))
 
 (defn write-ready? [stream-scaffold]
   (and (:ready? stream-scaffold)
@@ -220,9 +247,34 @@
 
 (defn- create-stream-object! [symbols]
   (if (empty? (:missing symbols))
-    (do
-      (set-stream-state! :created :experimental-stream)
-      {:ok true :stream {:state :created}})
+    (if-not (real-stream-enabled?)
+      (do
+        (set-stream-state! :created :experimental-stream)
+        {:ok true
+         :stream {:state :created
+                  :real-handle? false
+                  :hint "Real pw_stream creation disabled until JNA listener layout is verified; using placeholder stream handle"}})
+      (let [lib (native-api/load-pipewire-lib)
+            {:keys [main-loop loop-handle props stream]} (create-real-stream-resources! lib)]
+        (swap! native-state assoc :main-loop main-loop)
+        (if (native-api/pointer-handle? stream)
+          (do
+            (set-stream-state! :created stream)
+            {:ok true
+             :stream {:state :created
+                      :real-handle? true
+                      :main-loop? (native-api/pointer-handle? main-loop)
+                      :loop-handle? (native-api/pointer-handle? loop-handle)
+                      :props? (native-api/pointer-handle? props)}})
+          (do
+            (set-stream-state! :created :experimental-stream)
+            {:ok true
+             :stream {:state :created
+                      :real-handle? false
+                      :main-loop? (native-api/pointer-handle? main-loop)
+                      :loop-handle? (native-api/pointer-handle? loop-handle)
+                      :props? (native-api/pointer-handle? props)
+                      :hint "Real pw_stream_new_simple handle not yet available; using placeholder stream handle"}}))))
     {:ok false
      :error {:type :audio
              :message "Native stream object creation blocked"
@@ -231,19 +283,21 @@
 (defn- connect-stream-object! []
   (if (= :created (get-in @native-state [:stream-object :state]))
     (do
-      (set-stream-state! :connected :experimental-stream)
-      {:ok true :stream {:state :connected}})
+      (preserve-stream-handle! :connected)
+      {:ok true :stream {:state :connected
+                         :real-handle? (get-in @native-state [:stream-object :real-handle?])}})
     {:ok false
      :error {:type :audio
-             :message "Native stream object not created"
-             :hint "Create stream object before connect"}}))
+              :message "Native stream object not created"
+              :hint "Create stream object before connect"}}))
 
 (defn- disconnect-stream-object! []
   (let [state (get-in @native-state [:stream-object :state])]
     (if (contains? #{:connected :created} state)
       (do
-        (set-stream-state! :disconnected :experimental-stream)
-        {:ok true :stream {:state :disconnected}})
+        (preserve-stream-handle! :disconnected)
+        {:ok true :stream {:state :disconnected
+                           :real-handle? (get-in @native-state [:stream-object :real-handle?])}})
       {:ok true :stream {:state state}})))
 
 (defn- destroy-stream-object! []
@@ -362,9 +416,13 @@
                     :native-stream-scaffold-ready (:ready? scaffold)
                     :native-write-ready (:write-ready? scaffold)
                     :native-stream-object-state (get-in @native-state [:stream-object :state])
+                    :native-stream-real-handle? (get-in @native-state [:stream-object :real-handle?])
+                    :native-real-stream-enabled? (real-stream-enabled?)
                     :native-stream-scaffold-missing (:missing scaffold)
                     :hint (if (:write-ready? scaffold)
-                            "Native stream write symbols resolved; process queue remains experimental"
+                            (if (real-stream-enabled?)
+                              "Native stream write symbols resolved; process queue remains experimental"
+                              "Native stream write symbols resolved; real stream creation remains disabled pending verified listener layout")
                             "Native stream scaffold prepared; write symbols still incomplete so chunk push falls back")}})))))
 
 (defn push-bytes! [_runtime bytes]
@@ -406,13 +464,20 @@
                          "Experimental native queue accepted chunk; live PipeWire buffer round-trip not available yet")}}))))
 
 (defn stop-writer! [_runtime]
-  (swap! native-state assoc
-         :writer-running? false
-         :writer-error nil
-         :main-loop nil
+  (let [stream-handle (get-in @native-state [:stream-object :handle])
+        main-loop-handle (:main-loop @native-state)]
+    (when (native-api/pointer-handle? stream-handle)
+      (native-api/pw-stream-destroy (native-api/load-pipewire-lib) stream-handle))
+    (when (native-api/pointer-handle? main-loop-handle)
+      (native-api/pw-main-loop-destroy (native-api/load-pipewire-lib) main-loop-handle))
+    (swap! native-state assoc
+          :writer-running? false
+          :writer-error nil
+          :main-loop nil
          :thread nil
          :stream-object {:state :idle
                           :handle nil
+                          :real-handle? false
                           :last-transition (now-ms)}
          :stream-scaffold {:ready? false
                            :missing []
@@ -433,10 +498,8 @@
                        :processed-bytes 0
                        :last-process-ms nil
                        :last-write-plan nil})
-  (disconnect-stream-object!)
-  (destroy-stream-object!)
-  (clear-callbacks!)
-  {:ok true :audio {:writer-active? false :writer-backend :native}})
+    (clear-callbacks!)
+    {:ok true :audio {:writer-active? false :writer-backend :native}}))
 
 (defn shutdown! []
   (let [_ (stop-writer! nil)]
