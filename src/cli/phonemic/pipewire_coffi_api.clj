@@ -250,6 +250,26 @@
             ((coffi-cfn "pw_deinit" [] :coffi.mem/void))
             {:ok true :initialized? false :requirement requirement}))))))
 
+(defn runtime-summary []
+  (let [requirement (coffi-requirement)
+        load-result (load-pipewire-library)
+        wrapper-result (load-wrapper-status)
+        version-result (pw-get-library-version)
+        layout-result (layout-status)
+        callback-result (callback-status)
+        handle-result (opaque-handle-status)
+        listener-result (listener-prep-status)]
+    {:ok true
+     :coffi {:requirement requirement
+             :load load-result
+             :wrappers wrapper-result
+             :version version-result
+             :layouts (:layouts layout-result)
+             :callbacks (:callbacks callback-result)
+             :handles (:handles handle-result)
+             :listener (:listener listener-result)
+             :migration-stage :comparison-ready}}))
+
 (defn scaffold-status []
   (let [requirement (coffi-requirement)]
     {:ok true
@@ -257,6 +277,7 @@
               :supported-runtime? (:supported-runtime? requirement)
               :native-access-enabled? (:native-access-enabled? requirement)
               :min-java-version coffi-min-java-version
+              :summary-stage :scaffolded
               :layout-stage :scaffolded
               :simple-wrapper-stage :scaffolded
               :migration-stage :scaffolded}}))
