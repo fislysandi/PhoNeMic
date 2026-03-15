@@ -16,9 +16,15 @@
 (defn- json-request [method path body host port]
   (try
     (let [client (HttpClient/newHttpClient)
+          auth-token (or (some-> (System/getenv "PHONEMIC_DAEMON_TOKEN") not-empty)
+                         (some-> (System/getenv "PHONEMIC_TOKEN") not-empty))
           uri (URI/create (str "http://" host ":" port path))
           req (-> (HttpRequest/newBuilder uri)
                   (.header "Content-Type" "application/json")
+                  ((fn [builder]
+                     (if auth-token
+                       (.header builder "Authorization" (str "Bearer " auth-token))
+                       builder)))
                   ((fn [b] (if body
                              (.method b method (HttpRequest$BodyPublishers/ofString (json/write-str body)))
                              (.method b method (HttpRequest$BodyPublishers/noBody)))))

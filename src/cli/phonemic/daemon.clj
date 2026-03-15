@@ -3,13 +3,14 @@
             [clojure.edn :as edn]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
+            [phonemic.bridge :as bridge]
             [phonemic.connection :as connection]
             [phonemic.pipewire :as pipewire])
   (:import (com.sun.net.httpserver HttpExchange HttpHandler HttpServer)
-           (java.io File)
-           (java.net InetSocketAddress)
-           (java.nio ByteBuffer)
-           (java.nio.charset StandardCharsets)))
+            (java.io File)
+            (java.net InetAddress InetSocketAddress)
+            (java.nio ByteBuffer)
+            (java.nio.charset StandardCharsets)))
 
 (defn- config-file-path []
   (str (System/getProperty "user.home") "/.config/phonemic/config.edn"))
@@ -85,9 +86,12 @@
             selected-transport (assoc :selected-transport selected-transport)
             peer (assoc :peer peer)))))
 
+(declare configured-auth-token)
+
 (defn- initial-runtime [config]
   (let [detected (pipewire/detect-speaker-mode)
         backend-selection (pipewire/select-backend)
+        auth-token (configured-auth-token)
         saved-gain (get-in config [:audio :gain])
         saved-target-buffer-ms (get-in config [:audio :target-buffer-ms])
         saved-speaker-mode (get-in config [:precaution :speaker-mode])
@@ -98,12 +102,13 @@
            :audio-backend (:audio-backend backend-selection)
            :native-info (:native backend-selection)
            :native-init-info (:native-init backend-selection)
-            :gain (double (or saved-gain 1.0))
-            :target-buffer-ms (long (or saved-target-buffer-ms 0))
-            :pending-bytes nil
-            :speaker-mode (or saved-speaker-mode (:speaker-mode detected) :unknown)
-            :speaker-detect-source (if saved-speaker-mode :persisted (:source detected))
-            :allow-loop-risk (boolean saved-loop-risk)})))
+           :auth-token auth-token
+           :gain (double (or saved-gain 1.0))
+           :target-buffer-ms (long (or saved-target-buffer-ms 0))
+           :pending-bytes nil
+           :speaker-mode (or saved-speaker-mode (:speaker-mode detected) :unknown)
+           :speaker-detect-source (if saved-speaker-mode :persisted (:source detected))
+           :allow-loop-risk (boolean saved-loop-risk)})))
 
 (defn- to-json-bytes [value]
   (.getBytes (json/write-str value) StandardCharsets/UTF_8))
@@ -116,6 +121,54 @@
         (json/read-str raw :key-fn keyword)
         (catch Throwable _
           {:__invalid_json true})))))
+
+(defn configured-auth-token []
+  (some-> (System/getenv "PHONEMIC_DAEMON_TOKEN") str/trim not-empty))
+
+(defn loopback-address? [^InetAddress address]
+  (and address
+       (or (.isAnyLocalAddress address)
+           (.isLoopbackAddress address))))
+
+(defn request-token [^HttpExchange exchange]
+  (let [headers (.getRequestHeaders exchange)
+        auth-header (some-> (.getFirst headers "Authorization") str/trim not-empty)
+        direct-token (some-> (.getFirst headers "X-Phonemic-Token") str/trim not-empty)]
+    (cond
+      (and auth-header (str/starts-with? auth-header "Bearer "))
+      (some-> auth-header (subs 7) str/trim not-empty)
+
+      direct-token
+      direct-token
+
+      :else nil)))
+
+(defn access-decision [loopback? configured-token provided-token]
+  (cond
+    loopback?
+    {:ok true :mode :loopback}
+
+    (nil? configured-token)
+    {:ok false
+     :status 403
+     :payload (bridge/error-result :auth
+                                   "Remote daemon access disabled"
+                                   "Set PHONEMIC_DAEMON_TOKEN and send it as Authorization: Bearer <token>")}
+
+    (= configured-token provided-token)
+    {:ok true :mode :token}
+
+    :else
+    {:ok false
+     :status 401
+     :payload (bridge/error-result :auth
+                                   "Invalid or missing daemon token"
+                                   "Send Authorization: Bearer <token> or X-Phonemic-Token")}))
+
+(defn request-access [^HttpExchange exchange configured-token]
+  (let [remote-address (some-> exchange .getRemoteAddress .getAddress)
+        provided-token (request-token exchange)]
+    (access-decision (loopback-address? remote-address) configured-token provided-token)))
 
 (defn- write-json! [^HttpExchange exchange status payload]
   (let [bytes (to-json-bytes payload)]
@@ -131,8 +184,10 @@
 
 (defn- session-response [state runtime]
   (merge {:ok true :session @state}
-         (precaution-response runtime)
-         (pipewire/status runtime)))
+          (precaution-response runtime)
+         {:access {:token-required? (boolean (:auth-token @runtime))
+                   :loopback-only? (nil? (:auth-token @runtime))}}
+          (pipewire/status runtime)))
 
 (defn- blocked-by-speaker-loop? [runtime]
   (let [{:keys [speaker-mode allow-loop-risk]} @runtime]
@@ -484,10 +539,13 @@
                                    :error {:type :validation
                                            :message "Invalid JSON body"
                                            :hint "Send valid JSON payload"}})
-        (let [[status payload] (route-response route state runtime body)]
-        (when (and (< status 500) (persistable-route? route))
-          (save-config! state runtime))
-          (write-json! exchange status payload)))
+        (let [{:keys [ok status payload]} (request-access exchange (:auth-token @runtime))]
+          (if-not ok
+            (write-json! exchange status payload)
+            (let [[status payload] (route-response route state runtime body)]
+              (when (and (< status 500) (persistable-route? route))
+                (save-config! state runtime))
+              (write-json! exchange status payload)))))
       (catch Throwable t
         (write-json! exchange 500
                      {:ok false
