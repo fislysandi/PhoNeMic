@@ -20,6 +20,7 @@
                          :last-write-size 0}
           :live-write {:attempted? false
                        :dequeued? false
+                       :filled? false
                        :queued? false
                        :last-error nil
                        :last-attempt-ms nil}
@@ -179,6 +180,7 @@
     (if-not (live-write-possible? handle)
       (let [result {:attempted? false
                     :dequeued? false
+                    :filled? false
                     :queued? false
                     :last-error "No live PipeWire stream pointer available"
                     :last-attempt-ms (now-ms)}]
@@ -189,16 +191,29 @@
         (if-not dequeued
           (let [result {:attempted? true
                         :dequeued? false
+                        :filled? false
                         :queued? false
                         :last-error "pw_stream_dequeue_buffer returned nil"
                         :last-attempt-ms (now-ms)}]
             (swap! native-state assoc :live-write result)
             result)
-          (let [queued? (boolean (native-api/queue-buffer-safe! lib handle dequeued))
+          (let [staged-bytes (get-in @native-state [:write-buffer :last-write-size])
+                staged-pcm (when (pos? staged-bytes)
+                             (native-api/read-buffer-bytes (get-in @native-state [:write-buffer :memory]) staged-bytes))
+                fill-result (if staged-pcm
+                              (native-api/fill-pw-buffer! dequeued staged-pcm staged-bytes 2)
+                              {:ok false :error "No staged PCM available for native buffer fill"})
+                queued? (when (:ok fill-result)
+                          (boolean (native-api/queue-buffer-safe! lib handle dequeued)))
                 result {:attempted? true
                         :dequeued? true
-                        :queued? queued?
-                        :last-error (when-not queued? "pw_stream_queue_buffer failed")
+                        :filled? (:ok fill-result)
+                        :queued? (boolean queued?)
+                        :written-bytes (:written-bytes fill-result)
+                        :last-error (cond
+                                      (not (:ok fill-result)) (:error fill-result)
+                                      (not queued?) "pw_stream_queue_buffer failed"
+                                      :else nil)
                         :last-attempt-ms (now-ms)}]
             (swap! native-state assoc :live-write result)
             result))))))
@@ -326,6 +341,7 @@
                                  :last-write-size 0}
                   :live-write {:attempted? false
                                :dequeued? false
+                               :filled? false
                                :queued? false
                                :last-error nil
                                :last-attempt-ms nil}
@@ -384,9 +400,9 @@
                   :bytes-written (alength ^bytes bytes)
                   :queued-native-bytes (:bytes queue-state)
                   :queued-native-chunks (count (:chunks queue-state))
-                  :native-live-write live-write
+                 :native-live-write live-write
                  :hint (if (:queued? live-write)
-                         "Experimental native stream API round-trip succeeded; spa_buffer fill is still pending"
+                         "Experimental native stream dequeue/fill/queue round-trip succeeded"
                          "Experimental native queue accepted chunk; live PipeWire buffer round-trip not available yet")}}))))
 
 (defn stop-writer! [_runtime]
@@ -407,6 +423,7 @@
                         :last-write-size 0}
          :live-write {:attempted? false
                       :dequeued? false
+                      :filled? false
                       :queued? false
                       :last-error nil
                       :last-attempt-ms nil}

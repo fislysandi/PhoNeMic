@@ -1,11 +1,44 @@
 (ns phonemic.pipewire-native-api
-  (:import (com.sun.jna Callback Function Memory NativeLibrary Pointer)))
+  (:import (com.sun.jna Callback Function Memory Native NativeLibrary Pointer)))
 
 (definterface PwProcessCallback
   (invoke [data]))
 
 (definterface PwStateChangedCallback
   (invoke [data old-state new-state error]))
+
+(def chunk-empty-flag 1)
+
+(def ^:private pointer-size Native/POINTER_SIZE)
+
+(def ^:private pw-buffer-buffer-offset 0)
+(def ^:private pw-buffer-user-data-offset pointer-size)
+(def ^:private pw-buffer-size-offset (* 2 pointer-size))
+(def ^:private pw-buffer-requested-offset (+ pw-buffer-size-offset 8))
+
+(def ^:private spa-buffer-n-datas-offset 4)
+(def ^:private spa-buffer-datas-offset (+ 8 pointer-size))
+
+(def ^:private spa-data-maxsize-offset 24)
+(def ^:private spa-data-data-offset 32)
+(def ^:private spa-data-chunk-offset (+ spa-data-data-offset pointer-size))
+
+(def ^:private spa-chunk-offset-offset 0)
+(def ^:private spa-chunk-size-offset 4)
+(def ^:private spa-chunk-stride-offset 8)
+(def ^:private spa-chunk-flags-offset 12)
+
+(defn- pointer-null? [pointer]
+  (or (nil? pointer)
+      (zero? (Pointer/nativeValue ^Pointer pointer))))
+
+(defn allocate-struct-buffer [size]
+  (Memory. (long size)))
+
+(defn pw-buffer-size [] (+ pw-buffer-requested-offset 16))
+(defn spa-buffer-size [] (+ spa-buffer-datas-offset pointer-size))
+(defn spa-data-size [] (+ spa-data-chunk-offset pointer-size))
+(defn spa-chunk-size [] 16)
 
 (defn load-pipewire-lib []
   (NativeLibrary/getInstance "pipewire-0.3"))
@@ -68,6 +101,61 @@
   (when (and (pointer-handle? handle) (pointer-handle? buffer))
     (pw-stream-queue-buffer lib handle buffer)
     true))
+
+(defn fill-pw-buffer! [pw-buffer-pointer ^bytes bytes byte-count stride]
+  (let [spa-buffer-pointer (when-not (pointer-null? pw-buffer-pointer)
+                             (.getPointer ^Pointer pw-buffer-pointer pw-buffer-buffer-offset))
+        n-datas (if spa-buffer-pointer (.getInt ^Pointer spa-buffer-pointer spa-buffer-n-datas-offset) 0)
+        datas-pointer (when spa-buffer-pointer (.getPointer ^Pointer spa-buffer-pointer spa-buffer-datas-offset))
+        spa-data-pointer (when (and datas-pointer (pos? n-datas)) datas-pointer)
+        chunk-pointer (when spa-data-pointer (.getPointer ^Pointer spa-data-pointer spa-data-chunk-offset))
+        data-pointer (when spa-data-pointer (.getPointer ^Pointer spa-data-pointer spa-data-data-offset))]
+    (cond
+      (pointer-null? pw-buffer-pointer)
+      {:ok false :error "pw_buffer pointer unavailable"}
+
+      (pointer-null? spa-buffer-pointer)
+      {:ok false :error "spa_buffer pointer unavailable"}
+
+      (or (pointer-null? spa-data-pointer) (pointer-null? chunk-pointer) (pointer-null? data-pointer))
+      {:ok false :error "spa_data pointers unavailable"}
+
+      :else
+      (let [maxsize (.getInt ^Pointer spa-data-pointer spa-data-maxsize-offset)
+            requested (.getLong ^Pointer pw-buffer-pointer pw-buffer-requested-offset)
+            bounded-request (if (pos? requested) (min requested maxsize) maxsize)
+            write-size (int (max 0 (min byte-count bounded-request maxsize)))]
+        (.write ^Pointer data-pointer 0 bytes 0 write-size)
+        (.setInt ^Pointer chunk-pointer spa-chunk-offset-offset 0)
+        (.setInt ^Pointer chunk-pointer spa-chunk-size-offset write-size)
+        (.setInt ^Pointer chunk-pointer spa-chunk-stride-offset stride)
+        (.setInt ^Pointer chunk-pointer spa-chunk-flags-offset (if (zero? write-size) chunk-empty-flag 0))
+        (.setLong ^Pointer pw-buffer-pointer pw-buffer-size-offset (long write-size))
+        {:ok true :written-bytes write-size :requested-bytes requested :maxsize maxsize}))))
+
+(defn make-test-pw-buffer [maxsize]
+  (let [chunk (allocate-struct-buffer (spa-chunk-size))
+        data (allocate-struct-buffer (spa-data-size))
+        buffer (allocate-struct-buffer (spa-buffer-size))
+        pw-buffer (allocate-struct-buffer (pw-buffer-size))
+        payload (allocate-native-buffer maxsize)]
+    (.setInt ^Pointer chunk spa-chunk-offset-offset 0)
+    (.setInt ^Pointer chunk spa-chunk-size-offset 0)
+    (.setInt ^Pointer chunk spa-chunk-stride-offset 0)
+    (.setInt ^Pointer chunk spa-chunk-flags-offset chunk-empty-flag)
+    (.setInt ^Pointer data spa-data-maxsize-offset maxsize)
+    (.setPointer ^Pointer data spa-data-data-offset payload)
+    (.setPointer ^Pointer data spa-data-chunk-offset chunk)
+    (.setInt ^Pointer buffer spa-buffer-n-datas-offset 1)
+    (.setPointer ^Pointer buffer spa-buffer-datas-offset data)
+    (.setPointer ^Pointer pw-buffer pw-buffer-buffer-offset buffer)
+    (.setLong ^Pointer pw-buffer pw-buffer-size-offset 0)
+    (.setLong ^Pointer pw-buffer pw-buffer-requested-offset (long maxsize))
+    {:pw-buffer pw-buffer
+     :payload payload
+     :chunk chunk
+     :data data
+     :buffer buffer}))
 
 (defn make-process-callback [f]
   (reify Callback PwProcessCallback

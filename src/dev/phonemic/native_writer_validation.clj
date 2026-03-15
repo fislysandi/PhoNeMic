@@ -1,5 +1,6 @@
 (ns phonemic.native-writer-validation
-  (:require [phonemic.pipewire-native :as native]))
+  (:require [phonemic.pipewire-native :as native]
+            [phonemic.pipewire-native-api :as api]))
 
 (defn- assert! [condition message details]
   (when-not condition
@@ -20,6 +21,8 @@
         drained-staged (do
                          (native/queue-chunk! (byte-array [9 8 7 6 5 4]))
                          (native/drain-and-stage! 4))
+        fake-buffer (api/make-test-pw-buffer 8)
+        fill-result (api/fill-pw-buffer! (:pw-buffer fake-buffer) (byte-array [1 2 3 4 5 6]) 6 2)
         impossible-live (native/live-write-possible? :experimental-stream)
         live-roundtrip (native/attempt-live-buffer-roundtrip!)
         write-ready (native/write-ready? {:ready? true :missing []})
@@ -34,6 +37,8 @@
     (assert! (= 4 (get-in (native/state-snapshot) [:write-buffer :last-write-size])) "Expected native buffer last-write-size update" (native/state-snapshot))
     (assert! (= 4 (:written-bytes drained-staged)) "Expected bounded drain-and-stage bytes" drained-staged)
     (assert! (:staged? drained-staged) "Expected drain-and-stage to stage bytes" drained-staged)
+    (assert! (= 6 (:written-bytes fill-result)) "Expected fake pw_buffer fill to copy requested bytes" fill-result)
+    (assert! (= [1 2 3 4 5 6] (seq (api/read-buffer-bytes (:payload fake-buffer) 6))) "Expected fake payload memory to contain written PCM bytes" fill-result)
     (assert! (false? impossible-live) "Expected placeholder handle to be non-live" {:possible impossible-live})
     (assert! (false? (:attempted? live-roundtrip)) "Expected live roundtrip to skip without pointer handle" live-roundtrip)
     (assert! write-ready "Expected empty missing symbols to mark write-ready" {:write-ready write-ready})
