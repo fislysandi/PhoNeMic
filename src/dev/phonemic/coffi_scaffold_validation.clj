@@ -15,6 +15,8 @@
         layout-memory (coffi/allocate-layout-memory!)
         callback-status (coffi/callback-status)
         events-memory (coffi/allocate-events-table-memory!)
+        listener-status (coffi/listener-prep-status)
+        listener-memory (coffi/prepare-listener-memory!)
         handle-status (coffi/opaque-handle-status)
         unsupported-handle (coffi/allocate-opaque-handle-memory! :pipewire/not-real)
         stream-handle-memory (coffi/allocate-opaque-handle-memory! :pipewire/stream)]
@@ -26,6 +28,7 @@
     (assert! (= 32 (get-in layout-status [:layouts :pw-stream-events :size])) "Expected Coffi pw_stream_events layout size" layout-status)
     (assert! (= [:pointer] (get-in callback-status [:callbacks :pipewire/process :args])) "Expected Coffi process callback signature" callback-status)
     (assert! (= :void (get-in callback-status [:callbacks :pipewire/state-changed :return])) "Expected Coffi state-changed callback return type" callback-status)
+    (assert! (= :non-attaching-scaffold (get-in listener-status [:listener :attach-stage])) "Expected Coffi listener prep stage" listener-status)
     (assert! (= 8 (get-in handle-status [:handles :pipewire/stream :pointer-size])) "Expected Coffi opaque stream handle pointer size" handle-status)
     (assert! (= :validation (get-in unsupported-handle [:error :type])) "Expected unsupported Coffi handle kind validation error" unsupported-handle)
     (if (coffi/coffi-supported-runtime?)
@@ -35,6 +38,7 @@
         (assert! (contains? version-result :ok) "Expected Coffi version wrapper result on supported runtime" version-result)
         (assert! (contains? layout-memory :ok) "Expected Coffi layout memory allocation result on supported runtime" layout-memory)
         (assert! (contains? events-memory :ok) "Expected Coffi events table allocation result on supported runtime" events-memory)
+        (assert! (contains? listener-memory :ok) "Expected Coffi listener prep memory result on supported runtime" listener-memory)
         (assert! (contains? stream-handle-memory :ok) "Expected Coffi opaque handle allocation result on supported runtime" stream-handle-memory))
       (do
         (assert! (false? (:ok load-result)) "Expected unsupported runtime to reject Coffi load" load-result)
@@ -42,6 +46,7 @@
         (assert! (false? (:ok version-result)) "Expected unsupported runtime to reject Coffi version call" version-result)
         (assert! (false? (:ok layout-memory)) "Expected unsupported runtime to reject Coffi layout allocation" layout-memory)
         (assert! (false? (:ok events-memory)) "Expected unsupported runtime to reject Coffi events table allocation" events-memory)
+        (assert! (false? (:ok listener-memory)) "Expected unsupported runtime to reject Coffi listener prep allocation" listener-memory)
         (assert! (false? (:ok stream-handle-memory)) "Expected unsupported runtime to reject Coffi opaque handle allocation" stream-handle-memory)
         (assert! (= :runtime (get-in load-result [:error :type])) "Expected runtime error for unsupported Coffi scaffold" load-result)))
     (println "coffi-scaffold-validation-ok")))

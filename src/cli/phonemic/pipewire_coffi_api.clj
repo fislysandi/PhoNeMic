@@ -146,6 +146,28 @@
            :callbacks (callback-status)
            :segment? (some? segment)})))))
 
+(defn listener-prep-status []
+  {:ok true
+   :listener {:hook (spa-hook-layout)
+              :events (stream-events-layout)
+              :callbacks (:callbacks (callback-status))
+              :attach-stage :non-attaching-scaffold}})
+
+(defn prepare-listener-memory! []
+  (with-coffi-runtime
+    (fn [requirement]
+      (with-open [arena (coffi-confined-arena)]
+        (let [hook-segment (coffi-alloc arena [:coffi.mem/array :coffi.mem/byte spa-hook-size-64bit])
+              events-segment (coffi-alloc arena [:coffi.mem/array :coffi.mem/byte (:size (stream-events-layout))])]
+          {:ok true
+           :requirement requirement
+           :listener {:hook (spa-hook-layout)
+                      :events (stream-events-layout)
+                      :callbacks (:callbacks (callback-status))
+                      :attach-stage :non-attaching-scaffold
+                      :hook-segment? (some? hook-segment)
+                      :events-segment? (some? events-segment)}})))))
+
 (defn opaque-handle-layout [kind]
   {:kind kind
    :pointer-size 8
