@@ -2,6 +2,8 @@
   (:require [clojure.string :as str]))
 
 (def coffi-min-java-version 22)
+(def pw-version-stream-events 2)
+(def spa-hook-size-64bit 64)
 
 (defn java-major-version []
   (let [raw (System/getProperty "java.specification.version" "0")
@@ -28,6 +30,12 @@
 
 (defn- coffi-cfn [symbol arg-types return-type]
   ((require-var 'coffi.ffi/cfn) symbol arg-types return-type))
+
+(defn- coffi-confined-arena []
+  ((require-var 'coffi.mem/confined-arena)))
+
+(defn- coffi-alloc [arena type]
+  ((require-var 'coffi.mem/alloc) arena type))
 
 (defn- unsupported-result [message hint requirement]
   {:ok false
@@ -72,6 +80,36 @@
     {:version-wrapper? (fn? version-wrapper)
      :init-wrapper? (fn? init-wrapper)
      :deinit-wrapper? (fn? deinit-wrapper)}))
+
+(defn stream-events-layout []
+  {:version pw-version-stream-events
+   :pointer-size 8
+   :callback-count 3
+   :size 32
+   :opaque-tail? true})
+
+(defn spa-hook-layout []
+  {:size spa-hook-size-64bit
+   :alignment 8
+   :opaque? true})
+
+(defn layout-status []
+  {:ok true
+   :layouts {:pw-stream-events (stream-events-layout)
+             :spa-hook (spa-hook-layout)}})
+
+(defn allocate-layout-memory! []
+  (with-coffi-runtime
+    (fn [requirement]
+      (with-open [arena (coffi-confined-arena)]
+        (let [hook-segment (coffi-alloc arena [:coffi.mem/array :coffi.mem/byte spa-hook-size-64bit])
+              events-segment (coffi-alloc arena [:coffi.mem/array :coffi.mem/byte (:size (stream-events-layout))])]
+          {:ok true
+           :requirement requirement
+           :memory {:hook-bytes spa-hook-size-64bit
+                    :events-bytes (:size (stream-events-layout))
+                    :hook-segment? (some? hook-segment)
+                    :events-segment? (some? events-segment)}})))))
 
 (defn load-wrapper-status []
   (with-coffi-runtime
@@ -121,5 +159,6 @@
               :supported-runtime? (:supported-runtime? requirement)
               :native-access-enabled? (:native-access-enabled? requirement)
               :min-java-version coffi-min-java-version
+              :layout-stage :scaffolded
               :simple-wrapper-stage :scaffolded
               :migration-stage :scaffolded}}))
