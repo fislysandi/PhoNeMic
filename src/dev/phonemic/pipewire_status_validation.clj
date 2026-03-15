@@ -11,7 +11,10 @@
                        :gain 1.0
                        :target-buffer-ms 0
                        :pending-bytes nil})
+        selection (pipewire/select-backend)
         status (pipewire/status runtime)]
+    (assert! (contains? selection :lowlevel-selection) "Expected low-level selection nested in select-backend" selection)
+    (assert! (= :jna (get-in selection [:lowlevel-selection :preferred])) "Expected select-backend diagnostics to prefer JNA on current host" selection)
     (assert! (:ok status) "Expected pipewire status to succeed" status)
     (assert! (contains? (get-in status [:audio :native-lowlevel-comparison]) :ok) "Expected low-level comparison nested in pipewire status" status)
     (assert! (= :jna (get-in status [:audio :native-lowlevel-comparison :comparison :jna :version :backend])) "Expected JNA comparison details in pipewire status" status)

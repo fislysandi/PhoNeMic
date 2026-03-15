@@ -74,18 +74,43 @@
   (zero? (:exit (run-command "sh" "-c" (str "command -v " command " >/dev/null 2>&1")))))
 
 (defn select-backend []
-  (let [native-probe (native/probe)]
+  (let [native-probe (native/probe)
+        lowlevel-comparison (try
+                              (lowlevel/compare-backends)
+                              (catch Throwable t
+                                {:ok false
+                                 :error {:type :audio
+                                         :message "Low-level backend comparison failed"
+                                         :hint (.getMessage t)}}))
+        lowlevel-selection (try
+                             (if (:ok lowlevel-comparison)
+                               (lowlevel/select-ready-backend lowlevel-comparison)
+                               {:ok false
+                                :error {:type :audio
+                                        :message "Low-level backend selection unavailable"
+                                        :hint (get-in lowlevel-comparison [:error :message])}})
+                             (catch Throwable t
+                               {:ok false
+                                :error {:type :audio
+                                        :message "Low-level backend selection failed"
+                                        :hint (.getMessage t)}}))]
     (if (:ok native-probe)
       (let [native-init (native/initialize!)]
         (if (:ok native-init)
           {:audio-backend :native
            :native native-probe
-           :native-init native-init}
+           :native-init native-init
+           :lowlevel-comparison lowlevel-comparison
+           :lowlevel-selection lowlevel-selection}
           {:audio-backend :shell
            :native native-probe
-           :native-init native-init}))
+           :native-init native-init
+           :lowlevel-comparison lowlevel-comparison
+           :lowlevel-selection lowlevel-selection}))
       {:audio-backend :shell
        :native native-probe
+       :lowlevel-comparison lowlevel-comparison
+       :lowlevel-selection lowlevel-selection
        :native-init {:ok false
                      :error {:type :audio
                              :message "Native PipeWire probe failed"
