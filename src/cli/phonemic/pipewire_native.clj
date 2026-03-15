@@ -24,6 +24,8 @@
                             :callback-pointer-count 0
                             :attach-enabled? false
                             :attach-eligible? false
+                            :attach-execution-enabled? false
+                            :attach-attempted? false
                             :last-error nil}
           :write-buffer {:memory nil
                          :capacity 0
@@ -53,6 +55,9 @@
 
 (defn listener-attach-enabled? []
   (= "true" (System/getenv "PHONEMIC_NATIVE_LISTENER_ATTACH_EXPERIMENTAL")))
+
+(defn listener-attach-execution-enabled? []
+  (= "true" (System/getenv "PHONEMIC_NATIVE_LISTENER_ATTACH_EXECUTE_EXPERIMENTAL")))
 
 (defn initialized? []
   (:initialized? @native-state))
@@ -100,6 +105,8 @@
                   :callback-pointer-count 0
                   :attach-enabled? (listener-attach-enabled?)
                   :attach-eligible? false
+                  :attach-execution-enabled? (listener-attach-execution-enabled?)
+                  :attach-attempted? false
                   :last-error "Listener layout gate disabled"}]
       (swap! native-state assoc :listener-layout result)
       result)
@@ -116,6 +123,8 @@
                   :callback-pointer-count (count (remove nil? (vals (:callback-pointers memory-result))))
                   :attach-enabled? (listener-attach-enabled?)
                   :attach-eligible? false
+                  :attach-execution-enabled? (listener-attach-execution-enabled?)
+                  :attach-attempted? false
                   :last-error (first (:errors memory-result))
                   :memory (:memory memory-result)}]
       (swap! native-state assoc :listener-layout result)
@@ -142,7 +151,40 @@
     (swap! native-state update :listener-layout assoc
            :attach-enabled? (listener-attach-enabled?)
            :attach-eligible? eligible?
+           :attach-execution-enabled? (listener-attach-execution-enabled?)
            :last-error last-error)
+    (:listener-layout @native-state)))
+
+(defn attempt-listener-attach! []
+  (let [state @native-state
+        {:keys [stream-object listener-layout]} state
+        executable? (and (:attach-eligible? listener-layout)
+                         (listener-attach-execution-enabled?))
+        result (cond
+                 (not (:attach-enabled? listener-layout))
+                 {:attached? false :attempted? false :error "Listener attach gate disabled"}
+
+                 (not (:attach-eligible? listener-layout))
+                 {:attached? false :attempted? false :error (or (:last-error listener-layout) "Listener attach preconditions not met")}
+
+                 (not (listener-attach-execution-enabled?))
+                 {:attached? false :attempted? false :error "Listener attach execution gate disabled"}
+
+                 :else
+                 (let [listener (native-api/allocate-struct-buffer (native-api/pointer-size))]
+                   (try
+                     (native-api/pw-stream-add-listener (native-api/load-pipewire-lib)
+                                                        (:handle stream-object)
+                                                        listener
+                                                        (:memory listener-layout)
+                                                        nil)
+                     {:attached? true :attempted? true :error nil}
+                     (catch Throwable t
+                       {:attached? false :attempted? true :error (.getMessage t)}))))]
+    (swap! native-state update :listener-layout assoc
+           :attach-attempted? (or (:attach-attempted? listener-layout) (:attempted? result))
+           :attached? (:attached? result)
+           :last-error (:error result))
     (:listener-layout @native-state)))
 
 (defn- create-real-stream-resources! [lib]
@@ -471,6 +513,8 @@
                                      :callback-pointer-count 0
                                      :attach-enabled? (listener-attach-enabled?)
                                      :attach-eligible? false
+                                     :attach-execution-enabled? (listener-attach-execution-enabled?)
+                                     :attach-attempted? false
                                      :last-error nil}
                    :write-buffer {:memory nil
                                   :capacity 0
@@ -575,6 +619,8 @@
                             :callback-pointer-count 0
                             :attach-enabled? false
                             :attach-eligible? false
+                            :attach-execution-enabled? false
+                            :attach-attempted? false
                             :last-error nil}
           :write-buffer {:memory nil
                          :capacity 0
