@@ -2,10 +2,10 @@
   (:import (com.sun.jna Callback CallbackReference Function Memory Native NativeLibrary Pointer)))
 
 (definterface PwProcessCallback
-  (invoke [data]))
+  (^void callback [^com.sun.jna.Pointer data]))
 
 (definterface PwStateChangedCallback
-  (invoke [data old-state new-state error]))
+  (^void callback [^com.sun.jna.Pointer data ^Integer old-state ^Integer new-state ^String error]))
 
 (def chunk-empty-flag 1)
 
@@ -230,11 +230,13 @@
                          :destroy destroy-ptr}}))
 
 (defn make-process-callback [f]
-  (proxy [Object Callback] []
-    (callback [data]
+  (reify Callback
+    PwProcessCallback
+    (callback [_ data]
       (f data))))
 
 (defn make-state-changed-callback [f]
-  (proxy [Object Callback] []
-    (callback [data old-state new-state error]
+  (reify Callback
+    PwStateChangedCallback
+    (callback [_ data old-state new-state error]
       (f data old-state new-state error))))
