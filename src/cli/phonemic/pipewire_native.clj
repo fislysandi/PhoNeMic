@@ -464,17 +464,20 @@
 (defn initialize! []
   (if (initialized?)
     {:ok true :native {:initialized? true :source :cached}}
-    (try
-      (let [lib (native-api/load-pipewire-lib)]
-        (native-api/pw-init lib)
-        (swap! native-state assoc :initialized? true :init-error nil)
-        {:ok true :native {:initialized? true :source :fresh}})
-      (catch Throwable t
-        (swap! native-state assoc :initialized? false :init-error (.getMessage t))
-         {:ok false
-          :error {:type :audio
-                  :message "Failed to initialize native PipeWire runtime"
-                  :hint (.getMessage t)}}))))
+    (let [init-result (lowlevel/init! :jna)]
+      (if (:ok init-result)
+        (do
+          (swap! native-state assoc :initialized? true :init-error nil)
+          {:ok true :native {:initialized? true :source :fresh :backend-id (:backend init-result)}})
+        (do
+          (swap! native-state assoc :initialized? false :init-error (or (get-in init-result [:error :hint])
+                                                                        (get-in init-result [:error :message])))
+          {:ok false
+           :error {:type :audio
+                   :message "Failed to initialize native PipeWire runtime"
+                   :hint (or (get-in init-result [:error :hint])
+                             (get-in init-result [:error :message])
+                             "Low-level PipeWire init failed")}})))))
 
 (defn- write-symbols [lib]
   (native-api/resolve-symbols
@@ -674,13 +677,14 @@
   (let [_ (stop-writer! nil)]
     (if-not (initialized?)
       {:ok true :native {:initialized? false}}
-      (try
-        (let [lib (native-api/load-pipewire-lib)]
-          (native-api/pw-deinit lib)
-          (swap! native-state assoc :initialized? false)
-          {:ok true :native {:initialized? false}})
-        (catch Throwable t
+      (let [deinit-result (lowlevel/deinit! :jna {:library (native-api/load-pipewire-lib)})]
+        (if (:ok deinit-result)
+          (do
+            (swap! native-state assoc :initialized? false)
+            {:ok true :native {:initialized? false :backend-id (:backend deinit-result)}})
           {:ok false
            :error {:type :audio
                    :message "Failed to shutdown native PipeWire runtime"
-                    :hint (.getMessage t)}})))))
+                   :hint (or (get-in deinit-result [:error :hint])
+                             (get-in deinit-result [:error :message])
+                             "Low-level PipeWire deinit failed")}})))))
