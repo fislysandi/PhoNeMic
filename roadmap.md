@@ -75,7 +75,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 - [x] Persistent config/state implemented (`~/.config/phonemic/config.edn`)
 - [x] Daemon single-instance lock and clear conflict error messaging
 - [x] Feedback-loop precaution validated with real speakers/headphones scenarios
-- [ ] Linux packaging validated from clean environment (`AppImage` + `.deb`)
+- [x] Linux packaging validated from clean environment (`AppImage` + `.deb`)
 - [ ] Android debug APK validated on physical device
 - [x] Android release signing pipeline documented and reproducible
 - [x] Integration tests cover daemon routes and stream lifecycle

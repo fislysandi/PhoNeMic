@@ -2,6 +2,7 @@
   "name": "phonemic",
   "version": "0.1.0",
   "private": true,
+  "homepage": "https://github.com/fislysandi/phonemic",
   "main": "electron/main.js",
   "description": "Linux + Android phone mic app with Clojure/Reagent",
   "scripts": {
