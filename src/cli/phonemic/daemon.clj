@@ -225,10 +225,16 @@
                       :hint "Chunk must be <= 1,000,000 base64 chars"}}]
         (try
           (let [bytes (pipewire/decode-base64 chunk-base64)
-                result (pipewire/push-audio-bytes! runtime bytes)]
-            (if (:ok result)
-              [200 result]
-              [409 result]))
+                byte-count (alength ^bytes bytes)]
+            (if (odd? byte-count)
+              [400 {:ok false
+                    :error {:type :validation
+                            :message "Odd-length PCM payload"
+                            :hint "PCM16LE is 16-bit; send a base64 chunk whose byte count is even"}}]
+              (let [result (pipewire/push-audio-bytes! runtime bytes)]
+                (if (:ok result)
+                  [200 result]
+                  [409 result]))))
           (catch IllegalArgumentException _
             [400 {:ok false
                   :error {:type :validation

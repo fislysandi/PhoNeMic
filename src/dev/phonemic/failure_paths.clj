@@ -38,6 +38,9 @@
   (let [bytes (byte-array 9600)]
     (.encodeToString (Base64/getEncoder) bytes)))
 
+(defn- odd-pcm-base64 []
+  (.encodeToString (Base64/getEncoder) (byte-array 9599)))
+
 (defn- lock-file-path []
   (str (System/getProperty "user.home") "/.config/phonemic/daemon.lock"))
 
@@ -100,6 +103,10 @@
       ;; Failure path 1: invalid payload
       (let [invalid (request-json "POST" port "/audio/push" {:pcm16le "!!!not-base64!!!"})]
         (assert! (= 400 (:status invalid)) "Expected invalid base64 to return 400" invalid))
+
+      ;; Failure path 1b: odd-length PCM payload
+      (let [odd-pcm (request-json "POST" port "/audio/push" {:pcm16le (odd-pcm-base64)})]
+        (assert! (= 400 (:status odd-pcm)) "Expected odd-length PCM to return 400" odd-pcm))
 
       ;; Failure path 2: dead writer auto-recovery
       (sh/sh "pkill" "-x" "pw-cat")
