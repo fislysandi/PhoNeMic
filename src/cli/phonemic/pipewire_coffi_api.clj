@@ -12,6 +12,10 @@
                           :pipewire/hook
                           :pipewire/events])
 
+(def callback-kinds [:pipewire/process
+                     :pipewire/state-changed
+                     :pipewire/destroy])
+
 (defn java-major-version []
   (let [raw (System/getProperty "java.specification.version" "0")
         normalized (if (str/starts-with? raw "1.")
@@ -95,6 +99,32 @@
    :size 32
    :opaque-tail? true})
 
+(defn callback-signature [kind]
+  (case kind
+    :pipewire/process {:kind kind
+                       :args [:pointer]
+                       :return :void
+                       :raw-fn? true
+                       :supported? true}
+    :pipewire/state-changed {:kind kind
+                             :args [:pointer :int :int :pointer]
+                             :return :void
+                             :raw-fn? true
+                             :supported? true}
+    :pipewire/destroy {:kind kind
+                       :args [:pointer]
+                       :return :void
+                       :raw-fn? true
+                       :supported? true}
+    {:kind kind
+     :supported? false}))
+
+(defn callback-status []
+  {:ok true
+   :callbacks (into {}
+                    (map (fn [kind] [kind (callback-signature kind)]))
+                    callback-kinds)})
+
 (defn spa-hook-layout []
   {:size spa-hook-size-64bit
    :alignment 8
@@ -104,6 +134,17 @@
   {:ok true
    :layouts {:pw-stream-events (stream-events-layout)
              :spa-hook (spa-hook-layout)}})
+
+(defn allocate-events-table-memory! []
+  (with-coffi-runtime
+    (fn [requirement]
+      (with-open [arena (coffi-confined-arena)]
+        (let [segment (coffi-alloc arena [:coffi.mem/array :coffi.mem/byte (:size (stream-events-layout))])]
+          {:ok true
+           :requirement requirement
+           :events (stream-events-layout)
+           :callbacks (callback-status)
+           :segment? (some? segment)})))))
 
 (defn opaque-handle-layout [kind]
   {:kind kind
