@@ -26,39 +26,100 @@
 (defn- require-var [symbol]
   (requiring-resolve symbol))
 
-(defn load-pipewire-library []
+(defn- coffi-cfn [symbol arg-types return-type]
+  ((require-var 'coffi.ffi/cfn) symbol arg-types return-type))
+
+(defn- unsupported-result [message hint requirement]
+  {:ok false
+   :error {:type :runtime
+           :message message
+           :hint hint}
+   :requirement requirement})
+
+(defn- with-coffi-runtime [f]
   (let [{:keys [supported-runtime? native-access-enabled?] :as requirement} (coffi-requirement)]
     (cond
       (not supported-runtime?)
-      {:ok false
-       :error {:type :runtime
-               :message "Coffi requires a newer Java runtime"
-               :hint (str "Use Java " coffi-min-java-version "+ for Coffi-based PipeWire bindings")}
-       :requirement requirement}
+      (unsupported-result "Coffi requires a newer Java runtime"
+                          (str "Use Java " coffi-min-java-version "+ for Coffi-based PipeWire bindings")
+                          requirement)
 
       (not native-access-enabled?)
-      {:ok false
-       :error {:type :runtime
-               :message "Coffi native access is not enabled"
-               :hint "Run with alias :coffi or pass --enable-native-access=ALL-UNNAMED"}
-       :requirement requirement}
+      (unsupported-result "Coffi native access is not enabled"
+                          "Run with alias :coffi or pass --enable-native-access=ALL-UNNAMED"
+                          requirement)
 
       :else
       (try
-        ((require-var 'coffi.ffi/load-system-library) "pipewire-0.3")
-        {:ok true :library "pipewire-0.3" :requirement requirement}
+        (f requirement)
         (catch Throwable t
           {:ok false
            :error {:type :runtime
-                   :message "Failed to load PipeWire through Coffi"
+                   :message "Coffi runtime call failed"
                    :hint (.getMessage t)}
            :requirement requirement})))))
+
+(defn load-pipewire-library []
+  (with-coffi-runtime
+    (fn [requirement]
+      ((require-var 'coffi.ffi/load-system-library) "pipewire-0.3")
+      {:ok true :library "pipewire-0.3" :requirement requirement})))
+
+(defn wrapper-status []
+  (let [version-wrapper (coffi-cfn "pw_get_library_version" [] :coffi.mem/c-string)
+        init-wrapper (coffi-cfn "pw_init" [:coffi.mem/pointer :coffi.mem/pointer] :coffi.mem/void)
+        deinit-wrapper (coffi-cfn "pw_deinit" [] :coffi.mem/void)]
+    {:version-wrapper? (fn? version-wrapper)
+     :init-wrapper? (fn? init-wrapper)
+     :deinit-wrapper? (fn? deinit-wrapper)}))
+
+(defn load-wrapper-status []
+  (with-coffi-runtime
+    (fn [requirement]
+      (let [load-result (load-pipewire-library)]
+        (if-not (:ok load-result)
+          load-result
+          {:ok true
+           :library "pipewire-0.3"
+           :wrapper-status (wrapper-status)
+           :requirement requirement})))))
+
+(defn pw-get-library-version []
+  (with-coffi-runtime
+    (fn [requirement]
+      (let [load-result (load-pipewire-library)]
+        (if-not (:ok load-result)
+          load-result
+          {:ok true
+           :version ((coffi-cfn "pw_get_library_version" [] :coffi.mem/c-string))
+           :requirement requirement})))))
+
+(defn pw-init! []
+  (with-coffi-runtime
+    (fn [requirement]
+      (let [load-result (load-pipewire-library)]
+        (if-not (:ok load-result)
+          load-result
+          (do
+            ((coffi-cfn "pw_init" [:coffi.mem/pointer :coffi.mem/pointer] :coffi.mem/void) nil nil)
+            {:ok true :initialized? true :requirement requirement}))))))
+
+(defn pw-deinit! []
+  (with-coffi-runtime
+    (fn [requirement]
+      (let [load-result (load-pipewire-library)]
+        (if-not (:ok load-result)
+          load-result
+          (do
+            ((coffi-cfn "pw_deinit" [] :coffi.mem/void))
+            {:ok true :initialized? false :requirement requirement}))))))
 
 (defn scaffold-status []
   (let [requirement (coffi-requirement)]
     {:ok true
      :coffi {:java-major-version (:java-major-version requirement)
-             :supported-runtime? (:supported-runtime? requirement)
-             :native-access-enabled? (:native-access-enabled? requirement)
-             :min-java-version coffi-min-java-version
-             :migration-stage :scaffolded}}))
+              :supported-runtime? (:supported-runtime? requirement)
+              :native-access-enabled? (:native-access-enabled? requirement)
+              :min-java-version coffi-min-java-version
+              :simple-wrapper-stage :scaffolded
+              :migration-stage :scaffolded}}))
