@@ -185,20 +185,22 @@
                  (not (:attach-eligible? listener-layout))
                  {:attached? false :attempted? false :error (or (:last-error listener-layout) "Listener attach preconditions not met")}
 
+                 (nil? (:hook-memory listener-layout))
+                 {:attached? false :attempted? false :error "spa_hook memory not prepared"}
+
                  (not (listener-attach-execution-enabled?))
                  {:attached? false :attempted? false :error "Listener attach execution gate disabled"}
 
                  :else
-                 (let [listener (native-api/allocate-struct-buffer (native-api/pointer-size))]
-                   (try
-                     (native-api/pw-stream-add-listener (native-api/load-pipewire-lib)
-                                                        (:handle stream-object)
-                                                        listener
-                                                        (:memory listener-layout)
-                                                        nil)
-                     {:attached? true :attempted? true :error nil}
-                     (catch Throwable t
-                       {:attached? false :attempted? true :error (.getMessage t)}))))]
+                 (try
+                   (native-api/pw-stream-add-listener (native-api/load-pipewire-lib)
+                                                      (:handle stream-object)
+                                                      (:hook-memory listener-layout)
+                                                      (:memory listener-layout)
+                                                      nil)
+                   {:attached? true :attempted? true :error nil}
+                   (catch Throwable t
+                     {:attached? false :attempted? true :error (.getMessage t)})))]
     (swap! native-state update :listener-layout assoc
            :attach-attempted? (or (:attach-attempted? listener-layout) (:attempted? result))
            :attached? (:attached? result)

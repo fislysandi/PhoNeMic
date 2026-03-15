@@ -69,5 +69,23 @@
     (assert! (false? (:attempted? live-roundtrip)) "Expected live roundtrip to skip without pointer handle" live-roundtrip)
     (assert! write-ready "Expected empty missing symbols to mark write-ready" {:write-ready write-ready})
     (assert! (false? write-blocked) "Expected missing write symbol to block write-ready" {:write-ready write-blocked})
+    (let [saved-state @native/native-state
+          attach-missing-hook (binding [*unchecked-math* false]
+                                (with-redefs [native/listener-attach-enabled? (constantly true)
+                                              native/real-stream-enabled? (constantly true)
+                                              native/listener-attach-execution-enabled? (constantly false)]
+                                  (reset! native/native-state {:stream-object {:real-handle? true :handle (:payload fake-buffer)}
+                                                               :listener-layout {:prepared? true
+                                                                                 :trampolines-ready? true
+                                                                                 :attached? false
+                                                                                 :attach-enabled? true
+                                                                                 :attach-eligible? true
+                                                                                 :attach-execution-enabled? false
+                                                                                 :hook-memory nil
+                                                                                 :last-error nil}})
+                                  (let [result (native/attempt-listener-attach!)]
+                                    (reset! native/native-state saved-state)
+                                    result)))]
+      (assert! (= "spa_hook memory not prepared" (:last-error attach-missing-hook)) "Expected attach helper to require prepared hook memory" attach-missing-hook))
     (native/stop-writer! nil)
     (println "native-writer-validation-ok")))
