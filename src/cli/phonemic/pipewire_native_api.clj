@@ -126,6 +126,9 @@
 (defn pw-stream-destroy [^NativeLibrary lib ^Pointer stream]
   (.invokeVoid (get-fn lib "pw_stream_destroy") (object-array [stream])))
 
+(defn pw-stream-add-listener [^NativeLibrary lib ^Pointer stream ^Pointer listener ^Pointer events ^Pointer data]
+  (.invokeVoid (get-fn lib "pw_stream_add_listener") (object-array [stream listener events data])))
+
 (defn callback-pointer [callback]
   (CallbackReference/getFunctionPointer ^Callback callback))
 

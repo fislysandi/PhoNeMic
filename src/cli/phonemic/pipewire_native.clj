@@ -22,6 +22,8 @@
                             :trampolines-ready? false
                             :size 0
                             :callback-pointer-count 0
+                            :attach-enabled? false
+                            :attach-eligible? false
                             :last-error nil}
           :write-buffer {:memory nil
                          :capacity 0
@@ -48,6 +50,9 @@
 
 (defn listener-layout-enabled? []
   (= "true" (System/getenv "PHONEMIC_NATIVE_LISTENER_LAYOUT_EXPERIMENTAL")))
+
+(defn listener-attach-enabled? []
+  (= "true" (System/getenv "PHONEMIC_NATIVE_LISTENER_ATTACH_EXPERIMENTAL")))
 
 (defn initialized? []
   (:initialized? @native-state))
@@ -93,6 +98,8 @@
                   :trampolines-ready? false
                   :size 0
                   :callback-pointer-count 0
+                  :attach-enabled? (listener-attach-enabled?)
+                  :attach-eligible? false
                   :last-error "Listener layout gate disabled"}]
       (swap! native-state assoc :listener-layout result)
       result)
@@ -107,10 +114,36 @@
                   :trampolines-ready? (:trampolines-ready? memory-result)
                   :size (:size memory-result)
                   :callback-pointer-count (count (remove nil? (vals (:callback-pointers memory-result))))
+                  :attach-enabled? (listener-attach-enabled?)
+                  :attach-eligible? false
                   :last-error (first (:errors memory-result))
                   :memory (:memory memory-result)}]
       (swap! native-state assoc :listener-layout result)
       result)))
+
+(defn listener-attach-eligible? [{:keys [stream-object listener-layout]}]
+  (and (listener-attach-enabled?)
+       (real-stream-enabled?)
+       (:real-handle? stream-object)
+       (:prepared? listener-layout)
+       (:trampolines-ready? listener-layout)
+       (not (:attached? listener-layout))))
+
+(defn prepare-listener-attach! []
+  (let [state @native-state
+        eligible? (listener-attach-eligible? state)
+        last-error (cond
+                     (not (listener-attach-enabled?)) "Listener attach gate disabled"
+                     (not (real-stream-enabled?)) "Real stream gate disabled"
+                     (not (get-in state [:stream-object :real-handle?])) "No real stream handle available"
+                     (not (get-in state [:listener-layout :prepared?])) "Listener layout not prepared"
+                     (not (get-in state [:listener-layout :trampolines-ready?])) "Listener trampolines not ready"
+                     :else nil)]
+    (swap! native-state update :listener-layout assoc
+           :attach-enabled? (listener-attach-enabled?)
+           :attach-eligible? eligible?
+           :last-error last-error)
+    (:listener-layout @native-state)))
 
 (defn- create-real-stream-resources! [lib]
   (let [main-loop (native-api/pw-main-loop-new lib)
@@ -436,6 +469,8 @@
                                      :trampolines-ready? false
                                      :size 0
                                      :callback-pointer-count 0
+                                     :attach-enabled? (listener-attach-enabled?)
+                                     :attach-eligible? false
                                      :last-error nil}
                    :write-buffer {:memory nil
                                   :capacity 0
@@ -453,6 +488,7 @@
                                  :last-process-ms nil
                                  :last-write-plan nil})
           (prepare-listener-layout!)
+          (prepare-listener-attach!)
            (let [create-result (create-stream-object! stream-symbols)
                  connect-result (when (:ok create-result) (connect-stream-object!))]
              (when (and connect-result (not (:ok connect-result)))
@@ -537,6 +573,8 @@
                             :trampolines-ready? false
                             :size 0
                             :callback-pointer-count 0
+                            :attach-enabled? false
+                            :attach-eligible? false
                             :last-error nil}
           :write-buffer {:memory nil
                          :capacity 0

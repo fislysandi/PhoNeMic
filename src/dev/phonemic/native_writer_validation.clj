@@ -30,6 +30,9 @@
         transition (native/stream-state-transition {:state :created :handle (:payload fake-buffer)} :connected (:payload fake-buffer))
         real-stream-default (native/real-stream-enabled?)
         listener-layout-default (native/listener-layout-enabled?)
+        attach-default (native/listener-attach-enabled?)
+        attach-eligible (native/listener-attach-eligible? {:stream-object {:real-handle? true}
+                                                           :listener-layout {:prepared? true :trampolines-ready? true :attached? false}})
         impossible-live (native/live-write-possible? :experimental-stream)
         live-roundtrip (native/attempt-live-buffer-roundtrip!)
         write-ready (native/write-ready? {:ready? true :missing []})
@@ -52,6 +55,8 @@
     (assert! (:real-handle? transition) "Expected pointer-backed transition to preserve real handle state" transition)
     (assert! (false? real-stream-default) "Expected real stream path to stay disabled by default" {:real-stream-enabled real-stream-default})
     (assert! (false? listener-layout-default) "Expected listener layout gate to stay disabled by default" {:listener-layout-enabled listener-layout-default})
+    (assert! (false? attach-default) "Expected listener attach gate to stay disabled by default" {:listener-attach-enabled attach-default})
+    (assert! (false? attach-eligible) "Expected attach eligibility to remain false without env gate" {:attach-eligible attach-eligible})
     (assert! (false? impossible-live) "Expected placeholder handle to be non-live" {:possible impossible-live})
     (assert! (false? (:attempted? live-roundtrip)) "Expected live roundtrip to skip without pointer handle" live-roundtrip)
     (assert! write-ready "Expected empty missing symbols to mark write-ready" {:write-ready write-ready})
