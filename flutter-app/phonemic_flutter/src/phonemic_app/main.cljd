@@ -1,0 +1,79 @@
+(ns phonemic-app.main
+  "Phonemic - phone microphone app"
+  (:require
+   ["package:flutter/material.dart" :as m]
+   [cljd.flutter :as f]))
+
+;; State atoms
+(def app-state
+  (atom {:transport "wifi"
+         :peer ""
+         :connected false
+         :streaming false
+         :daemon-active false
+         :error nil}))
+
+(defn update-state! [kvs]
+  (swap! app-state merge kvs))
+
+;; Main home screen widget
+(def home-screen
+  (f/widget
+    (m/Scaffold
+      .appBar (m/AppBar .title (m/Text "Phonemic"))
+      .body
+      m/Center
+      (m/Column
+        .mainAxisAlignment m/MainAxisAlignment.center
+        .children
+        [(m/Icon m/Icons.mic .size 64.0 .color m/Colors.indigo)
+         (m/SizedBox .height 16)
+         (m/Text "Phonemic"
+                .style (m/TextStyle .fontSize 24.0 .fontWeight m/FontWeight.bold))
+         (m/SizedBox .height 8)
+         (m/Text "Phone Microphone for Linux"
+                .style (m/TextStyle .color m/Colors.grey))
+         (m/SizedBox .height 32)
+         (m/Card
+           .child (m/Padding
+                   .padding (m/EdgeInsets.all 16.0)
+                   .child (m/Column
+                           .children
+                           [(m/Text "Status")
+                            (m/SizedBox .height 8)
+                            (m/Row
+                              .children
+                              [(m/Icon m/Icons.wifi .color m/Colors.blue)
+                               (m/SizedBox .width 8)
+                               (m/Text "Transport: Wi-Fi")])
+                            (m/SizedBox .height 4)
+                            (m/Row
+                              .children
+                              [(m/Icon m/Icons.link .color m/Colors.green)
+                               (m/SizedBox .width 8)
+                               (m/Text "Connected: No")])])))
+         (m/SizedBox .height 24)
+         (m/TextField
+           .decoration (m/InputDecoration
+                         .border (m/OutlineInputBorder)
+                         .hintText "192.168.1.42:17880"
+                         .label (m/Text "Peer address")))
+         (m/SizedBox .height 16)
+         (m/FilledButton
+           .child (m/Text "Connect"))
+         (m/SizedBox .height 16)
+         (m/Row
+           .mainAxisAlignment m/MainAxisAlignment.spaceBetween
+           .children
+           [(m/Text "Audio Streaming")
+            (m/Switch)])
+         (m/SizedBox .height 24)
+         (m/OutlinedButton
+           .child (m/Text "Discover Peers"))])))))
+
+(defn main []
+  (f/run
+    (m/MaterialApp
+      .title "Phonemic"
+      .theme (m/ThemeData .primarySwatch m/Colors.indigo))
+      .home home-screen))

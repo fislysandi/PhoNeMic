@@ -1,7 +1,0 @@
-(ns phonemic.main
-  (:require [phonemic.app :as app]
-            [cljd.flutter :as f]))
-
-(defn -main [& args]
-  ;; Bootstrap CLJD Flutter widget; this will be used by the CLJD Flutter bridge
-  (f/widget (app/widget)))
