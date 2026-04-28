@@ -1,0 +1,6 @@
+{
+  :paths ["src"]
+  :deps {}
+  :aliases {:cljd {:extra-opts {}}
+            :cljd-flutter {:main-opts ["-m" "cljd.main"]}}
+}
