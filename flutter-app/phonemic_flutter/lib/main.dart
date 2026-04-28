@@ -20,7 +20,7 @@ class PhonemicApp extends StatelessWidget {
         ),
         useMaterial3: true,
         scaffoldBackgroundColor: const Color(0xFF1E1E2E),
-        cardTheme: const CardTheme(
+        cardTheme: const CardThemeData(
           color: Color(0xFF2D2D3F),
           elevation: 4,
         ),
@@ -319,7 +319,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       Switch(
                         value: _isStreaming,
-                        onChanged: _toggleStream,
+                        onChanged: (bool value) => _toggleStream(),
                         activeColor: Colors.pink,
                       ),
                     ],
