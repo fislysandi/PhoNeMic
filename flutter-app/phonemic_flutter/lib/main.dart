@@ -66,6 +66,14 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isDiscovering = false;
   String _statusMessage = 'Ready';
 
+  // Settings
+  int _sampleRate = 48000;
+  int _bufferSize = 512;
+  bool _autoConnect = false;
+  bool _startMinimized = false;
+  bool _showNotifications = true;
+  String _daemonUrl = 'localhost:17880';
+
   final List<Map<String, String>> _transports = [
     {'id': 'wifi', 'name': 'Wi-Fi', 'icon': 'wifi'},
     {'id': 'usb', 'name': 'USB', 'icon': 'usb'},
@@ -79,7 +87,6 @@ class _HomeScreenState extends State<HomeScreen> {
       _statusMessage = 'Discovering peers...';
     });
 
-    // Simulate peer discovery
     Future.delayed(const Duration(seconds: 2), () {
       setState(() {
         _availablePeers = [
@@ -119,6 +126,30 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  void _openSettings() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (context) => SettingsScreen(
+        sampleRate: _sampleRate,
+        bufferSize: _bufferSize,
+        autoConnect: _autoConnect,
+        startMinimized: _startMinimized,
+        showNotifications: _showNotifications,
+        daemonUrl: _daemonUrl,
+        onSave: (sampleRate, bufferSize, autoConnect, startMinimized, showNotifications, daemonUrl) {
+          setState(() {
+            _sampleRate = sampleRate;
+            _bufferSize = bufferSize;
+            _autoConnect = autoConnect;
+            _startMinimized = startMinimized;
+            _showNotifications = showNotifications;
+            _daemonUrl = daemonUrl;
+          });
+        },
+      )),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -131,6 +162,10 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.settings),
+            onPressed: _openSettings,
+          ),
           if (_isStreaming)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -154,7 +189,6 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Status Card
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),
@@ -188,8 +222,6 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             const SizedBox(height: 24),
-
-            // Transport Selection
             const Text(
               'Transport',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
@@ -210,8 +242,6 @@ class _HomeScreenState extends State<HomeScreen> {
               }).toList(),
             ),
             const SizedBox(height: 24),
-
-            // Peer Address Input
             const Text(
               'Peer Address',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
@@ -225,8 +255,6 @@ class _HomeScreenState extends State<HomeScreen> {
               onChanged: (value) => _peerAddress = value,
             ),
             const SizedBox(height: 24),
-
-            // Connect/Disconnect Button
             SizedBox(
               width: double.infinity,
               child: _isConnected
@@ -251,18 +279,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
             ),
             const SizedBox(height: 24),
-
-            // Discover Peers Button
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
                 onPressed: _isDiscovering ? null : _discoverPeers,
                 icon: _isDiscovering
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.search),
                 label: Text(_isDiscovering ? 'Searching...' : 'Discover Peers'),
                 style: OutlinedButton.styleFrom(
@@ -270,8 +292,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ),
-
-            // Available Peers List
             if (_availablePeers.isNotEmpty) ...[
               const SizedBox(height: 24),
               const Text(
@@ -294,8 +314,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               )),
             ],
-
-            // Streaming Toggle
             if (_isConnected) ...[
               const SizedBox(height: 24),
               Card(
@@ -307,14 +325,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       const Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            'Audio Streaming',
-                            style: TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                          Text(
-                            'Send microphone audio to Linux',
-                            style: TextStyle(color: Colors.grey, fontSize: 12),
-                          ),
+                          Text('Audio Streaming', style: TextStyle(fontWeight: FontWeight.bold)),
+                          Text('Send microphone audio to Linux', style: TextStyle(color: Colors.grey, fontSize: 12)),
                         ],
                       ),
                       Switch(
@@ -329,6 +341,224 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+class SettingsScreen extends StatefulWidget {
+  final int sampleRate;
+  final int bufferSize;
+  final bool autoConnect;
+  final bool startMinimized;
+  final bool showNotifications;
+  final String daemonUrl;
+  final Function(int, int, bool, bool, bool, String) onSave;
+
+  const SettingsScreen({
+    super.key,
+    required this.sampleRate,
+    required this.bufferSize,
+    required this.autoConnect,
+    required this.startMinimized,
+    required this.showNotifications,
+    required this.daemonUrl,
+    required this.onSave,
+  });
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  late int _sampleRate;
+  late int _bufferSize;
+  late bool _autoConnect;
+  late bool _startMinimized;
+  late bool _showNotifications;
+  late String _daemonUrl;
+
+  final List<int> _sampleRates = [8000, 16000, 44100, 48000, 96000];
+  final List<int> _bufferSizes = [128, 256, 512, 1024, 2048];
+
+  @override
+  void initState() {
+    super.initState();
+    _sampleRate = widget.sampleRate;
+    _bufferSize = widget.bufferSize;
+    _autoConnect = widget.autoConnect;
+    _startMinimized = widget.startMinimized;
+    _showNotifications = widget.showNotifications;
+    _daemonUrl = widget.daemonUrl;
+  }
+
+  void _save() {
+    widget.onSave(_sampleRate, _bufferSize, _autoConnect, _startMinimized, _showNotifications, _daemonUrl);
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Settings'),
+        actions: [
+          TextButton(
+            onPressed: _save,
+            child: const Text('Save', style: TextStyle(color: Colors.pink)),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          // Audio Settings
+          _buildSectionHeader('Audio'),
+          Card(
+            child: Column(children: [
+              ListTile(
+                leading: const Icon(Icons.graphic_eq),
+                title: const Text('Sample Rate'),
+                subtitle: Text('$_sampleRate Hz'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _showPicker('Sample Rate', _sampleRates.map((e) => '$e Hz').toList(), _sampleRate, (value) {
+                  setState(() => _sampleRate = int.parse(value.replaceAll(' Hz', '')));
+                }),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.memory),
+                title: const Text('Buffer Size'),
+                subtitle: Text('$_bufferSize samples'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _showPicker('Buffer Size', _bufferSizes.map((e) => '$e').toList(), _bufferSize, (value) {
+                  setState(() => _bufferSize = int.parse(value));
+                }),
+              ),
+            ]),
+          ),
+          const SizedBox(height: 16),
+
+          // Connection Settings
+          _buildSectionHeader('Connection'),
+          Card(
+            child: Column(children: [
+              ListTile(
+                leading: const Icon(Icons.link),
+                title: const Text('Daemon URL'),
+                subtitle: Text(_daemonUrl),
+                onTap: () => _showTextInput('Daemon URL', _daemonUrl, (value) => setState(() => _daemonUrl = value)),
+              ),
+              const Divider(height: 1),
+              SwitchListTile(
+                secondary: const Icon(Icons.auto_fix_high),
+                title: const Text('Auto Connect'),
+                subtitle: const Text('Automatically connect on startup'),
+                value: _autoConnect,
+                onChanged: (value) => setState(() => _autoConnect = value),
+              ),
+            ]),
+          ),
+          const SizedBox(height: 16),
+
+          // Startup Settings
+          _buildSectionHeader('Startup'),
+          Card(
+            child: Column(children: [
+              SwitchListTile(
+                secondary: const Icon(Icons.minimize),
+                title: const Text('Start Minimized'),
+                subtitle: const Text('Start in system tray'),
+                value: _startMinimized,
+                onChanged: (value) => setState(() => _startMinimized = value),
+              ),
+              const Divider(height: 1),
+              SwitchListTile(
+                secondary: const Icon(Icons.notifications),
+                title: const Text('Show Notifications'),
+                subtitle: const Text('Display connection status notifications'),
+                value: _showNotifications,
+                onChanged: (value) => setState(() => _showNotifications = value),
+              ),
+            ]),
+          ),
+          const SizedBox(height: 16),
+
+          // About
+          _buildSectionHeader('About'),
+          Card(
+            child: Column(children: [
+              const ListTile(
+                leading: Icon(Icons.info),
+                title: Text('Phonemic'),
+                subtitle: Text('Version 1.0.0'),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.code),
+                title: const Text('Source Code'),
+                subtitle: const Text('View on GitHub'),
+                trailing: Icon(Icons.open_in_new, color: Colors.pink),
+                onTap: () {},
+              ),
+            ]),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSectionHeader(String title) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(
+        title,
+        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.pink),
+      ),
+    );
+  }
+
+  void _showPicker(String title, List<String> items, int current, Function(String) onSelect) {
+    showModalBottomSheet(
+      context: context,
+      builder: (context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ),
+          ...items.map((item) => ListTile(
+            title: Text(item),
+            trailing: item == '$current' ? const Icon(Icons.check, color: Colors.pink) : null,
+            onTap: () {
+              onSelect(item);
+              Navigator.pop(context);
+            },
+          )),
+          const SizedBox(height: 16),
+        ],
+      ),
+    );
+  }
+
+  void _showTextInput(String title, String current, Function(String) onSave) {
+    final controller = TextEditingController(text: current);
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: TextField(controller: controller, decoration: InputDecoration(hintText: title)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () {
+              onSave(controller.text);
+              Navigator.pop(context);
+            },
+            child: const Text('Save', style: TextStyle(color: Colors.pink)),
+          ),
+        ],
       ),
     );
   }
