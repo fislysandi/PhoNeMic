@@ -332,7 +332,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       Switch(
                         value: _isStreaming,
                         onChanged: (bool value) => _toggleStream(),
-                        activeColor: Colors.pink,
+                        activeThumbColor: Colors.pink,
                       ),
                     ],
                   ),
