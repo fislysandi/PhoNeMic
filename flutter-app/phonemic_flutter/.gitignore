@@ -44,55 +44,7 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
-# ClojureDart
-.cpcache/
-.clojuredart/
-lib/cljd-out/
-test/cljd-out/
-
-# ClojureDart
-.cpcache/
-.clojuredart/
-lib/cljd-out/
-test/cljd-out/
-
-# ClojureDart
-.cpcache/
-.clojuredart/
-lib/cljd-out/
-test/cljd-out/
-
-# ClojureDart
-.cpcache/
-.clojuredart/
-lib/cljd-out/
-test/cljd-out/
-
-# ClojureDart
-.cpcache/
-.clojuredart/
-lib/cljd-out/
-test/cljd-out/
-
-# ClojureDart
-.cpcache/
-.clojuredart/
-lib/cljd-out/
-test/cljd-out/
-
-# ClojureDart
-.cpcache/
-.clojuredart/
-lib/cljd-out/
-test/cljd-out/
-
-# ClojureDart
-.cpcache/
-.clojuredart/
-lib/cljd-out/
-test/cljd-out/
-
-# ClojureDart
+# ClojureDart (project now pure Dart, kept for git history)
 .cpcache/
 .clojuredart/
 lib/cljd-out/
