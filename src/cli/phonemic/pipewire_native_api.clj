@@ -124,8 +124,107 @@
                           nil
                           nil])))
 
+;; pw_stream flags
+(def ^:private PW_STREAM_FLAG_MASK -1)
+(def ^:private PW_STREAM_FLAG_INACTIVE 1)
+(def ^:private PW_STREAM_FLAG_AUTOCONNECT 2)
+(def ^:private PW_STREAM_FLAG_DONT_RECONNECT 4)
+(def ^:private PW_STREAM_FLAG_RT_PROCESS 8)
+(def ^:private PW_STREAM_FLAG_NO_CONVERT 16)
+(def ^:private PW_STREAM_FLAG_EXCLUSIVE 32)
+(def ^:private PW_STREAM_FLAG_DONT_START 64)
+
+;; pw_stream_state enum
+(def ^:private PW_STREAM_STATE_UNCONNECTED 0)
+(def ^:private PW_STREAM_STATE_CONNECTING 1)
+(def ^:private PW_STREAM_STATE_PAUSED 2)
+(def ^:private PW_STREAM_STATE_RUNNING 3)
+(def ^:private PW_STREAM_STATE_ERROR 4)
+
+;; pw_stream_direction
+(def ^:private PW_DIRECTION_OUTPUT 0)
+(def ^:private PW_DIRECTION_INPUT 1)
+
+;; pw_stream_connect arguments
+(def ^:private default-flags 0)
+(def ^:private PW_STREAM_CONNECT_FLAG_MASK -1)
+
 (defn pw-stream-destroy [^NativeLibrary lib ^Pointer stream]
   (.invokeVoid (get-fn lib "pw_stream_destroy") (object-array [stream])))
+
+(defn pw-stream-connect [^NativeLibrary lib ^Pointer stream ^Integer direction ^Integer target-node-id ^Integer flags]
+  (.invokeInt (get-fn lib "pw_stream_connect")
+              (int 0)
+              (object-array [stream (int direction) (int target-node-id) (int flags) nil nil])))
+
+(defn pw-stream-disconnect [^NativeLibrary lib ^Pointer stream]
+  (.invokeInt (get-fn lib "pw_stream_disconnect") (int 0) (object-array [stream])))
+
+(defn pw-stream-get-state [^NativeLibrary lib ^Pointer stream]
+  (.invokeInt (get-fn lib "pw_stream_get_state") (int 0) (object-array [stream nil])))
+
+(defn pw-stream-get-time [^NativeLibrary lib ^Pointer stream]
+  (.invoke (get-fn lib "pw_stream_get_time") Pointer (object-array [stream])))
+
+;; pw_time struct offsets
+(def ^:private pw-time-ticks-offset 0)
+(def ^:private pw-time-nsec-offset 8)
+(def ^:private pw-time-queued-bytes-offset 16)
+(def ^:private pw-time-played-diff-offset 20)
+(def ^:private pw-time-queued-diff-offset 24)
+
+(defn get-stream-time-ticks [^Pointer time-ptr]
+  (when (pointer-handle? time-ptr)
+    (.getLong ^Pointer time-ptr pw-time-ticks-offset)))
+
+(defn get-stream-time-nsec [^Pointer time-ptr]
+  (when (pointer-handle? time-ptr)
+    (.getLong ^Pointer time-ptr pw-time-nsec-offset)))
+
+(defn get-stream-time-queued-bytes [^Pointer time-ptr]
+  (when (pointer-handle? time-ptr)
+    (.getInt ^Pointer time-ptr pw-time-queued-bytes-offset)))
+
+(defn connect-stream-safe! [^NativeLibrary lib handle]
+  (when (pointer-handle? handle)
+    (try
+      (let [result (pw-stream-connect lib handle PW_DIRECTION_OUTPUT -1 default-flags)]
+        (if (zero? result)
+          {:ok true :connected? true}
+          {:ok false :error (str "pw_stream_connect failed with code: result")}))
+      (catch Throwable t
+        {:ok false :error (.getMessage t)}))))
+
+(defn disconnect-stream-safe! [^NativeLibrary lib handle]
+  (when (pointer-handle? handle)
+    (try
+      (let [result (pw-stream-disconnect lib handle)]
+        (if (zero? result)
+          {:ok true :disconnected? true}
+          {:ok false :error (str "pw_stream_disconnect failed with code: " result)}))
+      (catch Throwable t
+        {:ok false :error (.getMessage t)}))))
+
+(defn get-stream-state-safe! [^NativeLibrary lib handle]
+  (when (pointer-handle? handle)
+    (try
+      {:ok true :state (pw-stream-get-state lib handle)}
+      (catch Throwable t
+        {:ok false :error (.getMessage t)}))))
+
+(defn get-stream-time-safe! [^NativeLibrary lib handle]
+  (when (pointer-handle? handle)
+    (try
+      (let [time-ptr (pw-stream-get-time lib handle)]
+        (if (pointer-handle? time-ptr)
+          {:ok true
+           :time-ptr time-ptr
+           :ticks (get-stream-time-ticks time-ptr)
+           :nsec (get-stream-time-nsec time-ptr)
+           :queued-bytes (get-stream-time-queued-bytes time-ptr)}
+          {:ok false :error "pw_stream_get_time returned nil"}))
+      (catch Throwable t
+        {:ok false :error (.getMessage t)}))))
 
 (defn pw-stream-add-listener [^NativeLibrary lib ^Pointer stream ^Pointer listener ^Pointer events ^Pointer data]
   (.invokeVoid (get-fn lib "pw_stream_add_listener") (object-array [stream listener events data])))

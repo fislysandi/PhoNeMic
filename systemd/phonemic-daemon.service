@@ -1,0 +1,13 @@
+[Unit]
+Description=Phonemic local daemon
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=__WORKDIR__
+ExecStart=/usr/bin/env clojure -M:cli -m phonemic.cli daemon --host 127.0.0.1 --port 17880
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

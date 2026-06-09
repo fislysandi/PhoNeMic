@@ -54,34 +54,22 @@ PHONEMIC_RELEASE_KEY_PASSWORD=replace-me
 
 If needed for a local-only machine setup, you can instead place the same values in `android-shell/local.properties`. That file is ignored by git.
 
-## 3. Add signing config before cutting release artifacts
+## 3. Signing config status
 
-When ready to produce the first signed release, wire the Gradle `release` build type to these properties:
+The Gradle app module is now wired to consume release signing values from these local-only sources, in this order:
 
-```groovy
-def releaseProp = { key ->
-  project.findProperty(key) ?: System.getenv(key)
-}
+1. Gradle project properties (including `~/.gradle/gradle.properties`)
+2. `android-shell/local.properties`
+3. Environment variables
 
-android {
-  signingConfigs {
-    release {
-      storeFile file(releaseProp("PHONEMIC_RELEASE_STORE_FILE"))
-      storePassword releaseProp("PHONEMIC_RELEASE_STORE_PASSWORD")
-      keyAlias releaseProp("PHONEMIC_RELEASE_KEY_ALIAS")
-      keyPassword releaseProp("PHONEMIC_RELEASE_KEY_PASSWORD")
-    }
-  }
+Required keys:
 
-  buildTypes {
-    release {
-      signingConfig signingConfigs.release
-    }
-  }
-}
-```
+- `PHONEMIC_RELEASE_STORE_FILE`
+- `PHONEMIC_RELEASE_STORE_PASSWORD`
+- `PHONEMIC_RELEASE_KEY_ALIAS`
+- `PHONEMIC_RELEASE_KEY_PASSWORD`
 
-The repo does not enable release signing by default yet, so unsigned builds remain safe for contributors.
+Release signing activates only when all four values are present. If any are missing, the repo stays safe for contributors because no signing secret is required for normal debug work.
 
 ## 4. Produce release artifacts
 
@@ -144,3 +132,25 @@ cd android-shell
 ./gradlew assembleRelease
 ./gradlew bundleRelease
 ```
+
+## 7. Final operator finish sequence
+
+Once you have a clean release ref and signing credentials, run:
+
+```bash
+git status --short --branch
+git switch <approved-release-branch>
+git pull --ff-only
+pnpm install
+pnpm run release
+pnpm run dist:linux
+cd android-shell
+./gradlew clean
+./gradlew assembleDebug
+./gradlew assembleRelease
+./gradlew bundleRelease
+sha256sum app/build/outputs/apk/release/app-release.apk
+sha256sum app/build/outputs/bundle/release/app-release.aab
+```
+
+Only after verifying the intended release commit from a clean tree should you create and push `v0.1.0`, then publish the GitHub release from that exact ref.

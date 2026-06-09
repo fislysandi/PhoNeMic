@@ -1,0 +1,41 @@
+id: io.phonemic.Phonemic
+runtime: org.gnome.Platform
+runtime-version: '46'
+sdk: org.gnome.Sdk
+command: phonemic-flutter
+finish-args:
+  - --share=network
+  - --socket=wayland
+  - --socket=x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=home
+  - --talk-name=org.freedesktop.Notifications
+modules:
+  - name: phonemic-flutter
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 flutter-app/phonemic_flutter/build/web/index.html /app/share/phonemic-flutter/index.html
+      - cp -r flutter-app/phonemic_flutter/build/web/assets /app/share/phonemic-flutter/
+      - cp -r flutter-app/phonemic_flutter/build/web/canvaskit /app/share/phonemic-flutter/
+      - cp -r flutter-app/phonemic_flutter/build/web/icons /app/share/phonemic-flutter/
+      - install -Dm755 flutter-app/phonemic_flutter/build/web/flutter.js /app/share/phonemic-flutter/flutter.js
+      - install -Dm755 flutter-app/phonemic_flutter/build/web/flutter_bootstrap.js /app/share/phonemic-flutter/flutter_bootstrap.js
+      - install -Dm755 flutter-app/phonemic_flutter/build/web/flutter_service_worker.js /app/share/phonemic-flutter/flutter_service_worker.js
+      - install -Dm755 flutter-app/phonemic_flutter/build/web/main.dart.js /app/share/phonemic-flutter/main.dart.js
+      - install -Dm644 flutter-app/phonemic_flutter/build/web/manifest.json /app/share/phonemic-flutter/manifest.json
+      - install -Dm644 flutter-app/phonemic_flutter/build/web/version.json /app/share/phonemic-flutter/version.json
+      - install -Dm644 flatpak/io.phonemic.Phonemic.desktop /app/share/applications/io.phonemic.Phonemic.desktop
+      - install -Dm644 flatpak/io.phonemic.Phonemic.metainfo.xml /app/share/metainfo/io.phonemic.Phonemic.metainfo.xml
+      - install -Dm644 flatpak/io.phonemic.Phonemic.png /app/share/icons/hicolor/256x256/apps/io.phonemic.Phonemic.png
+      - |
+        mkdir -p /app/bin
+        cat > /app/bin/phonemic-flutter << 'WEBAPP'
+        #!/bin/sh
+        export WEBKIT_DISABLE_COMPOSITING_MODE=1
+        exec webkit2gtk-4.1 "/app/share/phonemic-flutter/index.html" "$@"
+        WEBAPP
+        chmod +x /app/bin/phonemic-flutter
+    sources:
+      - type: dir
+        path: .

@@ -3,6 +3,41 @@ plugins {
   id 'org.jetbrains.kotlin.android'
 }
 
+import java.util.Properties
+
+def localProperties = new Properties()
+def localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) {
+  localPropertiesFile.withInputStream { stream ->
+    localProperties.load(stream)
+  }
+}
+
+def releaseProp = { key ->
+  def value = project.findProperty(key)
+  if (value != null && value.toString().trim()) {
+    return value.toString().trim()
+  }
+
+  value = localProperties.getProperty(key)
+  if (value != null && value.toString().trim()) {
+    return value.toString().trim()
+  }
+
+  value = System.getenv(key)
+  if (value != null && value.toString().trim()) {
+    return value.toString().trim()
+  }
+
+  return null
+}
+
+def releaseStoreFile = releaseProp("PHONEMIC_RELEASE_STORE_FILE")
+def releaseStorePassword = releaseProp("PHONEMIC_RELEASE_STORE_PASSWORD")
+def releaseKeyAlias = releaseProp("PHONEMIC_RELEASE_KEY_ALIAS")
+def releaseKeyPassword = releaseProp("PHONEMIC_RELEASE_KEY_PASSWORD")
+def hasReleaseSigning = [releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword].every { it }
+
 android {
   namespace 'io.phonemic.shell'
   compileSdk 34
@@ -15,6 +50,17 @@ android {
     versionName "0.1.0"
   }
 
+  signingConfigs {
+    if (hasReleaseSigning) {
+      release {
+        storeFile file(releaseStoreFile)
+        storePassword releaseStorePassword
+        keyAlias releaseKeyAlias
+        keyPassword releaseKeyPassword
+      }
+    }
+  }
+
   buildTypes {
     debug {
       applicationIdSuffix ".debug"
@@ -23,6 +69,9 @@ android {
     release {
       minifyEnabled false
       proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+      if (hasReleaseSigning) {
+        signingConfig signingConfigs.release
+      }
     }
   }
 
@@ -44,6 +93,7 @@ def webSource = file("${rootDir}/../public")
 def webTarget = file("${projectDir}/src/main/assets")
 
 tasks.register("copyWebAssets", Copy) {
+  // public/ is the bridge source of truth; Android assets are a build copy.
   from(webSource) {
     include "index.html"
     include "phonemic-bridge.js"

@@ -11,6 +11,8 @@ class DaemonTargetTest {
 
         assertEquals("phonemic.local", target?.host)
         assertEquals(17880, target?.port)
+        assertEquals("phonemic.local", target?.peer)
+        assertNull(target?.authToken)
     }
 
     @Test
@@ -19,6 +21,22 @@ class DaemonTargetTest {
 
         assertEquals("192.168.1.42", target?.host)
         assertEquals(19090, target?.port)
+        assertEquals("192.168.1.42:19090", target?.peer)
+    }
+
+    @Test
+    fun parsesDaemonTokenFromPeerQuery() {
+        val target = DaemonTarget.fromPeer("192.168.1.42:19090?token=secret-token")
+
+        assertEquals("192.168.1.42", target?.host)
+        assertEquals(19090, target?.port)
+        assertEquals("192.168.1.42:19090", target?.peer)
+        assertEquals("secret-token", target?.authToken)
+    }
+
+    @Test
+    fun rejectsPeerPathsForSafety() {
+        assertNull(DaemonTarget.fromPeer("192.168.1.42:19090/extra"))
     }
 
     @Test

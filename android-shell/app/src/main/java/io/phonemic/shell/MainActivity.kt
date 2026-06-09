@@ -80,9 +80,8 @@ class MainActivity : AppCompatActivity() {
     private inner class AndroidBridge {
         @JavascriptInterface
         fun connect(payloadJson: String): String {
-            val payload = runCatching { JSONObject(payloadJson) }.getOrElse {
-                return errorJson("validation", "Invalid connect payload", "Send valid JSON transport data")
-            }
+            val payload = parseJsonPayload(payloadJson)
+                ?: return errorJson("validation", "Invalid connect payload", "Send valid JSON transport data")
             val transport = payload.optString("transport", "")
             val peer = payload.optString("peer", "")
 
@@ -95,19 +94,44 @@ class MainActivity : AppCompatActivity() {
             }
 
             val target = DaemonTarget.fromPeer(peer)
-                ?: return errorJson("validation", "Wi-Fi endpoint is required", "Enter host or host:port")
+                ?: return errorJson(
+                    "validation",
+                    "Wi-Fi endpoint is required",
+                    "Enter host, host:port, or host[:port]?token=<token>",
+                )
 
             return try {
                 val api = DaemonApi(target)
-                val result = api.connect(transport, peer)
+                val result = api.connect(transport, target.peer)
                 if (result.optBoolean("ok", false)) {
                     daemonApi = api
-                    connectedWifiPeer = peer
+                    connectedWifiPeer = target.peer
                 }
                 result.toString()
             } catch (error: Throwable) {
                 errorJson("network", "Wi-Fi connect failed", error.message ?: "Check daemon host and port")
             }
+        }
+
+        @JavascriptInterface
+        fun discoverPeers(payloadJson: String): String {
+            val payload = parseJsonPayload(payloadJson)
+                ?: return errorJson("validation", "Invalid peer discovery payload", "Send valid JSON transport data")
+            val transport = payload.optString("transport", "")
+
+            if (transport != "wifi") {
+                return errorJson(
+                    "bridge",
+                    "Android shell currently supports Wi-Fi discovery only",
+                    "Choose Wi-Fi or enter the daemon endpoint manually",
+                )
+            }
+
+            return errorJson(
+                "unsupported",
+                "Wi-Fi peer discovery is not supported on Android",
+                "Enter daemon host[:port]?token=<token> manually, then connect",
+            )
         }
 
         @JavascriptInterface
@@ -174,6 +198,47 @@ class MainActivity : AppCompatActivity() {
                 errorJson("network", "Stop stream failed", error.message ?: "Check daemon connectivity")
             }
         }
+
+        @JavascriptInterface
+        fun audioPrecaution(payloadJson: String): String {
+            val payload = parseJsonPayload(payloadJson) ?: return errorJson(
+                "validation",
+                "Invalid audio precaution payload",
+                "Send valid speaker mode and loop risk values",
+            )
+            val speakerMode = payload.optString("speaker-mode", payload.optString("speakerMode", "unknown"))
+                .trim()
+                .lowercase()
+            val allowLoopRisk = payload.optBoolean("allow-loop-risk", payload.optBoolean("allowLoopRisk", false))
+
+            if (speakerMode !in setOf("headphones", "speakers", "unknown")) {
+                return errorJson(
+                    "validation",
+                    "Invalid speaker mode",
+                    "Use headphones, speakers, or unknown",
+                )
+            }
+
+            val api = daemonApi
+                ?: return errorJson(
+                    "state",
+                    "Connect first",
+                    "Connect to a Wi-Fi daemon before updating audio precaution",
+                )
+
+            return try {
+                api.audioPrecaution(speakerMode, allowLoopRisk).toString()
+            } catch (error: Throwable) {
+                errorJson("network", "Audio precaution update failed", error.message ?: "Check daemon connectivity")
+            }
+        }
+
+        private fun parseJsonPayload(payloadJson: String): JSONObject? =
+            runCatching { JSONObject(payloadJson) }
+                .getOrElse {
+                    Log.w("PhoNeMic", "Invalid bridge payload: $payloadJson", it)
+                    null
+                }
 
         private fun stopLocalStreamer() {
             wifiAudioStreamer?.stop()

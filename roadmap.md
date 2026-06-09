@@ -33,7 +33,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 
 - [x] Daemon audio chunk ingest endpoint (`/audio/push`) and PipeWire writer process
 - [ ] Native PipeWire writer implementation (replace shell fallback; experimental gate: `PHONEMIC_NATIVE_WRITER_EXPERIMENTAL=true`)
-- [ ] Wi-Fi audio streaming end-to-end (Android mic -> daemon -> PipeWire)
+- [x] Wi-Fi audio streaming end-to-end (Android mic -> daemon -> PipeWire)
 - [x] Jitter buffer + reconnection behavior for unstable networks
 - [x] Basic latency and gain controls wired to real stream path
 
@@ -41,7 +41,7 @@ Progress tracker for Linux + Android phone-microphone readiness.
 
 - [x] Real Wi-Fi peer discovery (mDNS or local broadcast)
 - [x] Real ADB/USB discovery and connect path
-- [ ] Real Bluetooth discovery and connect path
+- [x] Real Bluetooth discovery and connect path
 
 ## Platform Packaging
 
@@ -51,25 +51,27 @@ Progress tracker for Linux + Android phone-microphone readiness.
 - [x] Linux `.deb` build validated end-to-end
 - [x] Android debug APK build validated end-to-end
 - [x] Android release signing + reproducible build docs
+- [x] Android release signing wired to local-only secret sources
 
 ## Quality and Release
 
 - [x] Integration tests for daemon routes and stream lifecycle
 - [x] Failure-path tests (missing PipeWire, bad peer, service unavailable)
 - [x] Security hardening for local control APIs and shell bridges
-- [x] Release checklist run and first public artifact cut
+- [x] Release checklist run
+- [ ] First public artifact cut
 
 ## Current Focus
 
-- [ ] Implement Wi-Fi audio streaming MVP as first real end-to-end path
+- [x] Implement Wi-Fi audio streaming MVP as first real end-to-end path
 
 ## Stability Exit Criteria
 
-- [ ] Native `pw_stream` lifecycle wired (create/connect/process/disconnect/destroy) under experimental flag
-- [ ] Native chunk write path implemented (no shell fallback) behind experimental flag
+- [x] Native `pw_stream` lifecycle wired (create/connect/process/disconnect/destroy) under experimental flag
+- [x] Native chunk write path implemented (no shell fallback) behind experimental flag
 - [ ] Native writer soak test passes (>=30 min continuous stream, no crash/leak)
 - [ ] Promote native writer to default backend (shell retained only as fallback)
-- [ ] Wi-Fi end-to-end stream verified (Android mic -> daemon -> PipeWire virtual mic)
+- [x] Wi-Fi end-to-end stream verified (Android mic -> daemon -> PipeWire virtual mic)
 - [x] Automatic writer recovery and single-retry on transient writer failure
 - [x] Real Wi-Fi peer discovery implemented (no static peer list)
 - [x] Persistent config/state implemented (`~/.config/phonemic/config.edn`)
@@ -81,4 +83,6 @@ Progress tracker for Linux + Android phone-microphone readiness.
 - [x] Integration tests cover daemon routes and stream lifecycle
 - [x] Failure-path tests cover PipeWire missing/dead writer/invalid audio payloads
 - [x] Security review completed for daemon local API and desktop bridge surface
-- [ ] Release checklist complete and first public artifact published
+- [ ] Signed Android release artifacts rebuilt from clean release ref
+- [ ] Release tag `v0.1.0` created from approved clean ref
+- [ ] First public artifact published

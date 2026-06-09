@@ -1,0 +1,9 @@
+#!/usr/bin/env sh
+set -eu
+
+if command -v gradle >/dev/null 2>&1; then
+  gradle "$@"
+else
+  echo "gradle is not installed. Install Gradle or generate wrapper files." >&2
+  exit 1
+fi

@@ -13,10 +13,11 @@ Scope: local daemon HTTP API, Electron preload bridge, browser bridge entrypoint
 
 ### High
 
-1. No authentication on local daemon API (`127.0.0.1`)
-   - Risk: Any local process can invoke connect/start/stop/push endpoints.
-   - Current mitigation: bind is local host only.
-   - Required follow-up: add local auth token or Unix socket access control.
+1. Local daemon API allows unauthenticated loopback access when no token is configured
+   - Risk: Any local process on the same machine can invoke connect/start/stop/push endpoints while daemon auth is unset.
+   - Current mitigation: non-loopback access is denied; bind is local host only unless explicitly changed.
+   - Current posture: intentionally retained for local-dev and advanced-user beta usage.
+   - Required follow-up before broader distribution: add local auth token by default or Unix socket access control.
 
 2. Desktop bridge allows command execution via fixed CLI wrappers
    - Risk: bridge methods trigger privileged actions (`systemctl`, daemon control).
@@ -49,7 +50,7 @@ Scope: local daemon HTTP API, Electron preload bridge, browser bridge entrypoint
 ## Decision
 
 - Status: complete review for current milestone.
-- Production posture: acceptable for local-dev and advanced-user beta.
+- Production posture: acceptable only for local-dev and advanced-user beta while loopback-only unauthenticated mode remains available.
 - Release gate before broad distribution:
   1. local auth on daemon API,
   2. hardened bridge argument validation,

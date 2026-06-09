@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.phonemic.Phonemic</id>
+  <name>Phonemic</name>
+  <summary>Android phone microphone for Linux</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>Phonemic streams audio from your Android phone's microphone to your Linux computer over the network. Use it as a wireless microphone for Linux apps, video calls, or recording.</p>
+    <p>Features:</p>
+    <ul>
+      <li>Wi-Fi, USB, ADB, and Bluetooth transport support</li>
+      <li>Low-latency audio streaming</li>
+      <li>Virtual microphone via PipeWire</li>
+      <li>Gain and buffer size controls</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.phonemic.Phonemic.desktop</launchable>
+  <url type="homepage">https://github.com/phonemic/phonemic</url>
+  <developer_name>Phonemic Team</developer_name>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-04-28">
+      <description>
+        <p>Initial release with Flutter UI</p>
+      </description>
+    </release>
+  </releases>
+</component>

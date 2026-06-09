@@ -1,10 +1,11 @@
 (ns phonemic.pipewire
   (:require [clojure.java.shell :as sh]
             [clojure.string :as str]
+            [phonemic.bridge :as bridge]
             [phonemic.pipewire-lowlevel :as lowlevel]
             [phonemic.pipewire-native :as native])
   (:import (java.io ByteArrayOutputStream OutputStream)
-            (java.util Base64)))
+           (java.util Base64)))
 
 (def ^:private bytes-per-ms 96)
 
@@ -42,7 +43,13 @@
     (.write output ^bytes right 0 (alength ^bytes right))
     (.toByteArray output)))
 
-(defn process-audio-bytes [runtime bytes]
+(defn process-audio-bytes
+  "Applies gain and a small latency/jitter buffer before handing bytes to the active writer.
+
+  The current transport pushes short PCM chunks over HTTP. When `target-buffer-ms` is non-zero,
+  chunks are accumulated in `:pending-bytes` until enough audio has arrived to flush a contiguous
+  write downstream. This smooths brief network jitter without changing chunk order."
+  [runtime bytes]
   (let [{:keys [gain target-buffer-ms pending-bytes]} @runtime
         processed (apply-gain bytes (or gain 1.0))
         queued (if (and pending-bytes (pos? (alength ^bytes pending-bytes)))
@@ -62,7 +69,7 @@
   {:ok false
    :error {:type :audio
            :message message
-           :hint hint}})
+           :hint (bridge/sanitize-hint hint)}})
 
 (defn- ok-result [payload]
   (merge {:ok true} payload))
@@ -81,19 +88,19 @@
                                 {:ok false
                                  :error {:type :audio
                                          :message "Low-level backend comparison failed"
-                                         :hint (.getMessage t)}}))
+                                         :hint "Audio backend initialization issue"}}))
         lowlevel-selection (try
                              (if (:ok lowlevel-comparison)
                                (lowlevel/select-ready-backend lowlevel-comparison)
                                {:ok false
                                 :error {:type :audio
                                         :message "Low-level backend selection unavailable"
-                                        :hint (get-in lowlevel-comparison [:error :message])}})
+                                        :hint "Check PipeWire configuration"}})
                              (catch Throwable t
                                {:ok false
                                 :error {:type :audio
                                         :message "Low-level backend selection failed"
-                                        :hint (.getMessage t)}}))]
+                                        :hint "Audio backend unavailable"}}))]
     (if (:ok native-probe)
       (let [native-init (native/initialize!)]
         (if (:ok native-init)
@@ -183,25 +190,26 @@
 (defn status [runtime]
   (let [{:keys [module-id writer-process writer-backend audio-backend native-info native-init-info gain target-buffer-ms pending-bytes]} @runtime]
     (ok-result {:audio {:backend "pipewire-pulse"
-                          :audio-backend audio-backend
-                          :writer-backend writer-backend
+                        :audio-backend audio-backend
+                        :writer-backend writer-backend
+                        :native-no-shell-fallback (native-no-shell-fallback-enabled?)
                         :native-info native-info
-                          :native-init-info native-init-info
-                          :native-runtime-initialized? (native/initialized?)
-                          :native-runtime-state (native/state-snapshot)
-                          :native-lowlevel-comparison (try
-                                                       (lowlevel/compare-backends)
-                                                       (catch Throwable t
-                                                         {:ok false
-                                                          :error {:type :audio
-                                                                  :message "Low-level backend comparison failed"
-                                                                  :hint (.getMessage t)}}))
-                          :gain (or gain 1.0)
-                          :target-buffer-ms (or target-buffer-ms 0)
-                          :buffered-bytes (if pending-bytes (alength ^bytes pending-bytes) 0)
-                         :virtual-mic-ready? (boolean module-id)
-                         :module-id module-id
-                         :writer-active? (and writer-process (.isAlive ^Process writer-process))}})))
+                        :native-init-info native-init-info
+                        :native-runtime-initialized? (native/initialized?)
+                        :native-runtime-state (native/state-snapshot)
+                        :native-lowlevel-comparison (try
+                                                      (lowlevel/compare-backends)
+                                                      (catch Throwable t
+                                                        {:ok false
+                                                         :error {:type :audio
+                                                                 :message "Low-level backend comparison failed"
+                                                                 :hint "Audio backend check unavailable"}}))
+                        :gain (or gain 1.0)
+                        :target-buffer-ms (or target-buffer-ms 0)
+                        :buffered-bytes (if pending-bytes (alength ^bytes pending-bytes) 0)
+                        :virtual-mic-ready? (boolean module-id)
+                        :module-id module-id
+                        :writer-active? (and writer-process (.isAlive ^Process writer-process))}})))
 
 (defn decode-base64 [value]
   (.decode (Base64/getDecoder) ^String value))
@@ -226,29 +234,49 @@
           (catch Exception e
             (error-result "Failed to start shell audio writer" (.getMessage e))))))))
 
+(defn native-no-shell-fallback-enabled? []
+  (= "true" (System/getenv "PHONEMIC_NATIVE_NO_SHELL_FALLBACK")))
+
 (defn start-audio-writer! [runtime]
   (let [{:keys [audio-backend]} @runtime]
     (if (= audio-backend :native)
-      (let [native-result (native/start-writer! runtime)
-            shell-result (start-shell-writer! runtime)]
-        (if (:ok shell-result)
+      (let [native-result (native/start-writer! runtime)]
+        (if (:ok native-result)
           (do
-            (swap! runtime assoc :writer-backend :shell)
+            (swap! runtime assoc :writer-backend :native)
             (ok-result {:audio {:writer-active? true
-                                :writer-backend :shell
-                                :native-scaffold-active (:ok native-result)
-                                :native-scaffold-fallback (not (:ok native-result))
-                                :hint (if (:ok native-result)
-                                        "Native callback scaffold active; audio chunk writing uses shell fallback"
-                                        "Native writer unavailable; using stable shell fallback")}}))
-          shell-result))
+                                :writer-backend :native
+                                :native-scaffold-active true
+                                :native-write-ready (get-in native-result [:audio :native-write-ready])
+                                :hint (get-in native-result [:audio :hint]
+                                              "Native writer started successfully")}}))
+          (if (native-no-shell-fallback-enabled?)
+            (error-result "Native writer failed and shell fallback disabled"
+                          (or (get-in native-result [:error :hint])
+                              (get-in native-result [:error :message])
+                              "Native PipeWire writer initialization failed"))
+            (let [shell-result (start-shell-writer! runtime)]
+              (if (:ok shell-result)
+                (do
+                  (swap! runtime assoc :writer-backend :shell)
+                  (ok-result {:audio {:writer-active? true
+                                      :writer-backend :shell
+                                      :native-scaffold-active false
+                                      :native-scaffold-fallback true
+                                      :hint (str "Native writer failed: "
+                                                 (or (get-in native-result [:error :message])
+                                                     (get-in native-result [:error :hint])
+                                                     "unknown"))
+                                      :fallback-reason (or (get-in native-result [:error :message])
+                                                           (get-in native-result [:error :hint]))}}))
+                shell-result)))))
       (start-shell-writer! runtime))))
 
 (defn- stop-shell-writer! [runtime]
   (if-let [process (:writer-process @runtime)]
-      (do
-        (try
-          (when (.isAlive ^Process process)
+    (do
+      (try
+        (when (.isAlive ^Process process)
           (.close ^OutputStream (.getOutputStream ^Process process))
           (.destroy ^Process process))
         (catch Exception _))
@@ -289,6 +317,8 @@
     (error-result "Audio writer not initialized" "Start stream before pushing audio")))
 
 (defn- push-shell-bytes-with-retry! [runtime bytes]
+  ;; Shell writer recovery is intentionally conservative: one restart + one replay.
+  ;; That covers the transient `pw-cat` exit case without duplicating chunks endlessly.
   (let [first-attempt (push-shell-bytes! runtime bytes)]
     (if (:ok first-attempt)
       (update first-attempt :audio assoc :recovered false :attempts 1)
@@ -305,7 +335,8 @@
 
 (defn push-audio-bytes! [runtime bytes]
   (let [{:keys [writer-backend]} @runtime
-        {:keys [mode bytes pending buffered-bytes]} (process-audio-bytes runtime bytes)]
+        {:keys [mode bytes pending buffered-bytes]} (process-audio-bytes runtime bytes)
+        no-shell? (native-no-shell-fallback-enabled?)]
     (swap! runtime assoc :pending-bytes pending)
     (if (= mode :deferred)
       (ok-result {:audio {:deferred true
@@ -316,12 +347,16 @@
         (let [native-result (native/push-bytes! runtime bytes)]
           (if (:ok native-result)
             (update native-result :audio assoc :deferred false :buffered-bytes buffered-bytes)
-            (if (:fallback native-result)
+            (if (and (:fallback native-result) (not no-shell?))
+              ;; Fall back to shell only if fallback is allowed
               (let [shell-start (start-shell-writer! runtime)]
                 (if (:ok shell-start)
-                  (update (push-shell-bytes-with-retry! runtime bytes) :audio assoc :deferred false :buffered-bytes buffered-bytes)
+                  (do
+                    (swap! runtime assoc :writer-backend :shell)
+                    (update (push-shell-bytes-with-retry! runtime bytes) :audio assoc :deferred false :buffered-bytes buffered-bytes))
                   shell-start))
-              native-result)))
+              ;; No shell fallback - return native error
+              (update native-result :audio assoc :deferred false :buffered-bytes buffered-bytes))))
 
         (= writer-backend :shell)
         (update (push-shell-bytes-with-retry! runtime bytes) :audio assoc :deferred false :buffered-bytes buffered-bytes)

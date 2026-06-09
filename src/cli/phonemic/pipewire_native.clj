@@ -1,5 +1,6 @@
 (ns phonemic.pipewire-native
-  (:require [phonemic.pipewire-lowlevel :as lowlevel]
+  (:require [clojure.string :as str]
+            [phonemic.pipewire-lowlevel :as lowlevel]
             [phonemic.pipewire-native-api :as native-api]))
 
 (defonce native-state
@@ -9,47 +10,72 @@
          :writer-error nil
          :main-loop nil
          :thread nil
-          :stream-object {:state :idle
-                          :handle nil
-                          :real-handle? false
-                          :last-transition nil}
-          :stream-scaffold {:ready? false
-                            :missing []
-                            :found []
-                            :write-ready? false}
-          :listener-layout {:enabled? false
-                            :prepared? false
-                            :attached? false
-                            :trampolines-ready? false
-                            :size 0
-                            :callback-pointer-count 0
-                            :hook-prepared? false
-                            :hook-size 0
-                            :hook-alignment 0
-                            :attach-enabled? false
-                            :attach-eligible? false
-                            :attach-execution-enabled? false
-                            :attach-attempted? false
-                            :last-error nil}
-          :write-buffer {:memory nil
-                         :capacity 0
-                         :last-write-size 0}
-          :live-write {:attempted? false
-                       :dequeued? false
-                       :filled? false
-                       :queued? false
-                       :last-error nil
-                       :last-attempt-ms nil}
-          :write-queue {:chunks []
-                        :bytes 0
-                        :processed-chunks 0
-                        :processed-bytes 0
-                        :last-process-ms nil
-                        :last-write-plan nil}
-          :callbacks {}}))
+         :stream-object {:state :idle
+                         :handle nil
+                         :real-handle? false
+                         :last-transition nil}
+         :stream-scaffold {:ready? false
+                           :missing []
+                           :found []
+                           :write-ready? false}
+         :stream-connectivity {:connected? false
+                               :connection-error nil
+                               :last-connect-attempt-ms nil
+                               :last-disconnect-ms nil
+                               :current-state 0
+                               :current-state-name :unconnected}
+         :native-write-stats {:total-bytes-written 0
+                              :total-chunks-written 0
+                              :last-write-ms nil
+                              :write-errors 0
+                              :last-error nil}
+         :listener-layout {:enabled? false
+                           :prepared? false
+                           :attached? false
+                           :trampolines-ready? false
+                           :size 0
+                           :callback-pointer-count 0
+                           :hook-prepared? false
+                           :hook-size 0
+                           :hook-alignment 0
+                           :attach-enabled? false
+                           :attach-eligible? false
+                           :attach-execution-enabled? false
+                           :attach-attempted? false
+                           :last-error nil}
+         :write-buffer {:memory nil
+                        :capacity 0
+                        :last-write-size 0}
+         :live-write {:attempted? false
+                      :dequeued? false
+                      :filled? false
+                      :queued? false
+                      :last-error nil
+                      :last-attempt-ms nil}
+         :write-queue {:chunks []
+                       :bytes 0
+                       :processed-chunks 0
+                       :processed-bytes 0
+                       :last-process-ms nil
+                       :last-write-plan nil}
+         :callbacks {}}))
+
+;; pw_stream_state mapping
+(def ^:private stream-state-map
+  {0 :unconnected
+   1 :connecting
+   2 :paused
+   3 :running
+   4 :error})
+
+(defn stream-state-name [state-id]
+  (get stream-state-map state-id :unknown))
 
 (defn experimental-enabled? []
   (= "true" (System/getenv "PHONEMIC_NATIVE_WRITER_EXPERIMENTAL")))
+
+(defn no-shell-fallback-enabled? []
+  (= "true" (System/getenv "PHONEMIC_NATIVE_NO_SHELL_FALLBACK")))
 
 (defn real-stream-enabled? []
   (= "true" (System/getenv "PHONEMIC_NATIVE_REAL_STREAM_EXPERIMENTAL")))
@@ -80,7 +106,10 @@
           :write-buffer (dissoc (:write-buffer @native-state) :memory)
           :live-write (:live-write @native-state)
           :write-queue (update (:write-queue @native-state) :chunks count)
-          :experimental-enabled? (experimental-enabled?)))
+          :experimental-enabled? (experimental-enabled?)
+          :no-shell-fallback-enabled? (no-shell-fallback-enabled?)
+          :stream-connectivity (:stream-connectivity @native-state)
+          :native-write-stats (:native-write-stats @native-state)))
 
 (defn- now-ms []
   (System/currentTimeMillis))
@@ -394,6 +423,11 @@
         (if (native-api/pointer-handle? stream)
           (do
             (set-stream-state! :created stream)
+            ;; Initialize connectivity state
+            (swap! native-state update :stream-connectivity assoc
+                   :connected? false
+                   :connection-error nil
+                   :last-connect-attempt-ms nil)
             {:ok true
              :stream {:state :created
                       :real-handle? true
@@ -416,22 +450,60 @@
 
 (defn- connect-stream-object! []
   (if (= :created (get-in @native-state [:stream-object :state]))
-    (do
-      (preserve-stream-handle! :connected)
-      {:ok true :stream {:state :connected
-                         :real-handle? (get-in @native-state [:stream-object :real-handle?])}})
+    (let [stream-handle (get-in @native-state [:stream-object :handle])
+          lib (native-api/load-pipewire-lib)
+          now (now-ms)]
+      (if (native-api/pointer-handle? stream-handle)
+        ;; Actually connect the stream
+        (let [connect-result (native-api/connect-stream-safe! lib stream-handle)]
+          (if (:ok connect-result)
+            (do
+              (preserve-stream-handle! :connected)
+              (swap! native-state update :stream-connectivity assoc
+                     :connected? true
+                     :connection-error nil
+                     :last-connect-attempt-ms now)
+              {:ok true
+               :stream {:state :connected
+                        :real-handle? (get-in @native-state [:stream-object :real-handle?])
+                        :connected-natively? true}})
+            (do
+              (swap! native-state update :stream-connectivity assoc
+                     :connection-error (:error connect-result)
+                     :last-connect-attempt-ms now)
+              {:ok false
+               :error {:type :audio
+                       :message "Native stream connect failed"
+                       :hint (:error connect-result)}})))
+        ;; Fallback for experimental stream
+        (do
+          (preserve-stream-handle! :connected)
+          {:ok true
+           :stream {:state :connected
+                    :real-handle? (get-in @native-state [:stream-object :real-handle?])
+                    :connected-natively? false}})))
     {:ok false
      :error {:type :audio
-              :message "Native stream object not created"
-              :hint "Create stream object before connect"}}))
+             :message "Native stream object not created"
+             :hint "Create stream object before connect"}}))
 
 (defn- disconnect-stream-object! []
-  (let [state (get-in @native-state [:stream-object :state])]
+  (let [state (get-in @native-state [:stream-object :state])
+        stream-handle (get-in @native-state [:stream-object :handle])
+        lib (native-api/load-pipewire-lib)
+        now (now-ms)]
     (if (contains? #{:connected :created} state)
       (do
+        ;; Actually disconnect if we have a real handle
+        (when (native-api/pointer-handle? stream-handle)
+          (native-api/disconnect-stream-safe! lib stream-handle))
         (preserve-stream-handle! :disconnected)
-        {:ok true :stream {:state :disconnected
-                           :real-handle? (get-in @native-state [:stream-object :real-handle?])}})
+        (swap! native-state update :stream-connectivity assoc
+               :connected? false
+               :last-disconnect-ms now)
+        {:ok true
+         :stream {:state :disconnected
+                  :real-handle? (get-in @native-state [:stream-object :real-handle?])}})
       {:ok true :stream {:state state}})))
 
 (defn- destroy-stream-object! []
@@ -526,150 +598,199 @@
           (register-callback! :destroy
                               (native-api/make-process-callback (fn [_data] nil)))
           (swap! native-state assoc
-                  :writer-running? true
-                  :writer-error nil
-                  :main-loop :experimental-placeholder
-                   :thread nil
-                   :stream-scaffold scaffold
-                   :listener-layout {:enabled? (listener-layout-enabled?)
-                                     :prepared? false
-                                     :attached? false
-                                     :trampolines-ready? false
-                                     :size 0
-                                     :callback-pointer-count 0
-                                     :hook-prepared? false
-                                     :hook-size 0
-                                     :hook-alignment 0
-                                     :attach-enabled? (listener-attach-enabled?)
-                                     :attach-eligible? false
-                                     :attach-execution-enabled? (listener-attach-execution-enabled?)
-                                     :attach-attempted? false
-                                     :last-error nil}
-                   :write-buffer {:memory nil
-                                  :capacity 0
-                                  :last-write-size 0}
-                  :live-write {:attempted? false
-                               :dequeued? false
-                               :filled? false
-                               :queued? false
-                               :last-error nil
-                               :last-attempt-ms nil}
-                  :write-queue {:chunks []
-                                :bytes 0
-                                :processed-chunks 0
-                                :processed-bytes 0
-                                 :last-process-ms nil
-                                 :last-write-plan nil})
+                 :writer-running? true
+                 :writer-error nil
+                 :main-loop :experimental-placeholder
+                 :thread nil
+                 :stream-scaffold scaffold
+                 :stream-connectivity {:connected? false
+                                       :connection-error nil
+                                       :last-connect-attempt-ms nil
+                                       :last-disconnect-ms nil
+                                       :current-state 0
+                                       :current-state-name :unconnected}
+                 :native-write-stats {:total-bytes-written 0
+                                      :total-chunks-written 0
+                                      :last-write-ms nil
+                                      :write-errors 0
+                                      :last-error nil}
+                 :listener-layout {:enabled? (listener-layout-enabled?)
+                                   :prepared? false
+                                   :attached? false
+                                   :trampolines-ready? false
+                                   :size 0
+                                   :callback-pointer-count 0
+                                   :hook-prepared? false
+                                   :hook-size 0
+                                   :hook-alignment 0
+                                   :attach-enabled? (listener-attach-enabled?)
+                                   :attach-eligible? false
+                                   :attach-execution-enabled? (listener-attach-execution-enabled?)
+                                   :attach-attempted? false
+                                   :last-error nil}
+                 :write-buffer {:memory nil
+                                :capacity 0
+                                :last-write-size 0}
+                 :live-write {:attempted? false
+                              :dequeued? false
+                              :filled? false
+                              :queued? false
+                              :last-error nil
+                              :last-attempt-ms nil}
+                 :write-queue {:chunks []
+                               :bytes 0
+                               :processed-chunks 0
+                               :processed-bytes 0
+                               :last-process-ms nil
+                               :last-write-plan nil})
           (prepare-listener-layout!)
           (prepare-listener-hook!)
           (prepare-listener-attach!)
-           (let [create-result (create-stream-object! stream-symbols)
-                 connect-result (when (:ok create-result) (connect-stream-object!))]
-             (when (and connect-result (not (:ok connect-result)))
-               (swap! native-state assoc :writer-error (get-in connect-result [:error :message]))))
-           {:ok true
-            :audio {:writer-active? true
-                    :writer-backend :native
-                    :experimental true
-                    :native-stream-scaffold-ready (:ready? scaffold)
-                    :native-write-ready (:write-ready? scaffold)
-                    :native-stream-object-state (get-in @native-state [:stream-object :state])
-                    :native-stream-real-handle? (get-in @native-state [:stream-object :real-handle?])
-                    :native-real-stream-enabled? (real-stream-enabled?)
-                    :native-stream-scaffold-missing (:missing scaffold)
-                    :hint (if (:write-ready? scaffold)
-                            (if (real-stream-enabled?)
-                              "Native stream write symbols resolved; process queue remains experimental"
-                              "Native stream write symbols resolved; real stream creation remains disabled pending verified listener layout")
-                            "Native stream scaffold prepared; write symbols still incomplete so chunk push falls back")}})))))
+          (let [create-result (create-stream-object! stream-symbols)
+                connect-result (when (:ok create-result) (connect-stream-object!))]
+            (when (and connect-result (not (:ok connect-result)))
+              (swap! native-state assoc :writer-error (get-in connect-result [:error :message]))))
+          {:ok true
+           :audio {:writer-active? true
+                   :writer-backend :native
+                   :experimental true
+                   :native-stream-scaffold-ready (:ready? scaffold)
+                   :native-write-ready (:write-ready? scaffold)
+                   :native-stream-object-state (get-in @native-state [:stream-object :state])
+                   :native-stream-real-handle? (get-in @native-state [:stream-object :real-handle?])
+                   :native-real-stream-enabled? (real-stream-enabled?)
+                   :native-stream-scaffold-missing (:missing scaffold)
+                   :no-shell-fallback (no-shell-fallback-enabled?)
+                   :hint (if (:write-ready? scaffold)
+                          (if (real-stream-enabled?)
+                            "Native stream write symbols resolved; process queue remains experimental"
+                            "Native stream write symbols resolved; real stream creation remains disabled pending verified listener layout")
+                          "Native stream scaffold prepared; write symbols still incomplete so chunk push falls back")}})))))
 
 (defn push-bytes! [_runtime bytes]
-  (let [{:keys [writer-running? stream-object stream-scaffold]} @native-state]
+  (let [{:keys [writer-running? stream-object stream-scaffold native-write-stats]} @native-state
+        no-shell? (no-shell-fallback-enabled?)
+        byte-count (alength ^bytes bytes)
+        now (now-ms)]
     (cond
       (not writer-running?)
       {:ok false
-       :fallback true
+       :fallback (not no-shell?)
        :error {:type :audio
                :message "Native writer not running"
                :hint "Start stream before testing native chunk writes"}}
 
       (not= :connected (:state stream-object))
       {:ok false
-       :fallback true
+       :fallback (not no-shell?)
        :error {:type :audio
                :message "Native stream not connected"
                :hint "Native stream lifecycle did not reach connected state"}}
 
       (not (:write-ready? stream-scaffold))
-      {:ok false
-       :fallback true
-       :error {:type :audio
-               :message "Native stream write symbols unavailable"
-               :hint "Falling back to shell backend until dequeue/queue symbols resolve"}}
+      (if no-shell?
+        {:ok false
+         :fallback false
+         :error {:type :audio
+                 :message "Native stream write symbols unavailable"
+                 :hint "PHONEMIC_NATIVE_NO_SHELL_FALLBACK is set but native write symbols not available"}}
+        {:ok false
+         :fallback true
+         :error {:type :audio
+                 :message "Native stream write symbols unavailable"
+                 :hint "Falling back to shell backend until dequeue/queue symbols resolve"}})
 
       :else
       (let [queue-state (queue-chunk! bytes)
-            live-write (attempt-live-buffer-roundtrip!)]
+            live-write (attempt-live-buffer-roundtrip!)
+            success? (:queued? live-write)
+            updated-stats (if success?
+                           (update native-write-stats
+                                   :total-bytes-written + byte-count)
+                           native-write-stats)]
+        ;; Update stats
+        (swap! native-state assoc :native-write-stats
+               (cond-> (assoc updated-stats
+                             :last-write-ms now
+                             :total-chunks-written (if success?
+                                                    (inc (:total-chunks-written native-write-stats))
+                                                    (:total-chunks-written native-write-stats)))
+                       (not success?) (update :write-errors inc)
+                       (not success?) (assoc :last-error (get-in live-write [:last-error]))))
         {:ok true
          :audio {:writer-backend :native
-                  :experimental true
-                  :bytes-written (alength ^bytes bytes)
-                  :queued-native-bytes (:bytes queue-state)
-                  :queued-native-chunks (count (:chunks queue-state))
+                 :experimental true
+                 :bytes-written byte-count
+                 :queued-native-bytes (:bytes queue-state)
+                 :queued-native-chunks (count (:chunks queue-state))
                  :native-live-write live-write
-                 :hint (if (:queued? live-write)
-                         "Experimental native stream dequeue/fill/queue round-trip succeeded"
-                         "Experimental native queue accepted chunk; live PipeWire buffer round-trip not available yet")}}))))
+                 :hint (if success?
+                        "Native stream dequeue/fill/queue round-trip succeeded"
+                        "Native queue accepted chunk; live PipeWire buffer round-trip not available yet")}}))))
 
 (defn stop-writer! [_runtime]
   (let [stream-handle (get-in @native-state [:stream-object :handle])
         main-loop-handle (:main-loop @native-state)]
+    ;; Disconnect and destroy stream if handle exists
     (when (native-api/pointer-handle? stream-handle)
-      (native-api/pw-stream-destroy (native-api/load-pipewire-lib) stream-handle))
+      (let [lib (native-api/load-pipewire-lib)]
+        (native-api/disconnect-stream-safe! lib stream-handle)
+        (native-api/pw-stream-destroy lib stream-handle)))
     (when (native-api/pointer-handle? main-loop-handle)
       (native-api/pw-main-loop-destroy (native-api/load-pipewire-lib) main-loop-handle))
     (swap! native-state assoc
-          :writer-running? false
-          :writer-error nil
-          :main-loop nil
-         :thread nil
-         :stream-object {:state :idle
-                          :handle nil
-                          :real-handle? false
-                          :last-transition (now-ms)}
-          :stream-scaffold {:ready? false
-                            :missing []
-                            :found []
+           :writer-running? false
+           :writer-error nil
+           :main-loop nil
+           :thread nil
+           :stream-object {:state :idle
+                           :handle nil
+                           :real-handle? false
+                           :last-transition (now-ms)}
+           :stream-scaffold {:ready? false
+                             :missing []
+                             :found []
                              :write-ready? false}
-          :listener-layout {:enabled? false
-                            :prepared? false
-                            :attached? false
-                            :trampolines-ready? false
-                            :size 0
-                            :callback-pointer-count 0
-                            :hook-prepared? false
-                            :hook-size 0
-                            :hook-alignment 0
-                            :attach-enabled? false
-                            :attach-eligible? false
-                            :attach-execution-enabled? false
-                            :attach-attempted? false
-                            :last-error nil}
-          :write-buffer {:memory nil
-                         :capacity 0
-                         :last-write-size 0}
-         :live-write {:attempted? false
-                      :dequeued? false
-                      :filled? false
-                      :queued? false
-                      :last-error nil
-                      :last-attempt-ms nil}
-         :write-queue {:chunks []
-                       :bytes 0
-                       :processed-chunks 0
-                       :processed-bytes 0
-                       :last-process-ms nil
-                       :last-write-plan nil})
+           :stream-connectivity {:connected? false
+                                 :connection-error nil
+                                 :last-connect-attempt-ms nil
+                                 :last-disconnect-ms nil
+                                 :current-state 0
+                                 :current-state-name :unconnected}
+           :native-write-stats {:total-bytes-written 0
+                                :total-chunks-written 0
+                                :last-write-ms nil
+                                :write-errors 0
+                                :last-error nil}
+           :listener-layout {:enabled? false
+                             :prepared? false
+                             :attached? false
+                             :trampolines-ready? false
+                             :size 0
+                             :callback-pointer-count 0
+                             :hook-prepared? false
+                             :hook-size 0
+                             :hook-alignment 0
+                             :attach-enabled? false
+                             :attach-eligible? false
+                             :attach-execution-enabled? false
+                             :attach-attempted? false
+                             :last-error nil}
+           :write-buffer {:memory nil
+                          :capacity 0
+                          :last-write-size 0}
+           :live-write {:attempted? false
+                        :dequeued? false
+                        :filled? false
+                        :queued? false
+                        :last-error nil
+                        :last-attempt-ms nil}
+           :write-queue {:chunks []
+                         :bytes 0
+                         :processed-chunks 0
+                         :processed-bytes 0
+                         :last-process-ms nil
+                         :last-write-plan nil})
     (clear-callbacks!)
     {:ok true :audio {:writer-active? false :writer-backend :native}}))
 

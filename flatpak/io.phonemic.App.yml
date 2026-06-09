@@ -1,0 +1,22 @@
+app-id: io.phonemic.App
+runtime: org.gnome.Platform
+runtime-version: "46"
+sdk: org.gnome.Sdk
+command: phonemic-launch
+finish-args:
+  - --share=network
+  - --socket=wayland
+  - --socket=x11
+  - --socket=pulseaudio
+  - --filesystem=home
+modules:
+  - name: phonemic
+    buildsystem: simple
+    build-commands:
+      - install -D scripts/phonemic-launch.sh /app/bin/phonemic-launch
+      - install -D public/index.html /app/share/phonemic/index.html
+      - install -D public/phonemic-bridge.js /app/share/phonemic/phonemic-bridge.js
+      - cp -r public/js /app/share/phonemic/js
+    sources:
+      - type: dir
+        path: ..

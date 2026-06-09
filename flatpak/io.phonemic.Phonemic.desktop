@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Phonemic
+Comment=Android phone microphone for Linux
+Exec=phonemic-flutter
+Icon=io.phonemic.Phonemic
+Terminal=false
+Type=Application
+Categories=Audio;AudioVideo;Utility;
+Keywords=microphone;audio;phone;android;stream;
+StartupNotify=true
+StartupWMClass=phonemic-flutter

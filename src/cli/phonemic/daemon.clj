@@ -3,14 +3,16 @@
             [clojure.edn :as edn]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
+            [clojure.tools.logging :as log]
             [phonemic.bridge :as bridge]
             [phonemic.connection :as connection]
-            [phonemic.pipewire :as pipewire])
+            [phonemic.pipewire :as pipewire]
+            [phonemic.transport :as transport])
   (:import (com.sun.net.httpserver HttpExchange HttpHandler HttpServer)
-            (java.io File)
-            (java.net InetAddress InetSocketAddress)
-            (java.nio ByteBuffer)
-            (java.nio.charset StandardCharsets)))
+           (java.io File)
+           (java.net InetAddress InetSocketAddress)
+           (java.nio ByteBuffer)
+           (java.nio.charset StandardCharsets)))
 
 (defn- config-file-path []
   (str (System/getProperty "user.home") "/.config/phonemic/config.edn"))
@@ -56,7 +58,7 @@
         {:ok false
          :error {:type :state
                  :message "Daemon already running"
-                 :hint (str "Lock file busy at " path ". Stop existing daemon first.")}}))))
+                 :hint "Stop existing daemon before starting a new one"}}))))
 
 (defn- load-config []
   (let [path (config-file-path)
@@ -123,7 +125,10 @@
           {:__invalid_json true})))))
 
 (defn configured-auth-token []
-  (some-> (System/getenv "PHONEMIC_DAEMON_TOKEN") str/trim not-empty))
+  (some-> (or (System/getenv "PHONEMIC_DAEMON_TOKEN")
+              (System/getenv "PHONEMIC_TOKEN"))
+          str/trim
+          not-empty))
 
 (defn loopback-address? [^InetAddress address]
   (and address
@@ -145,25 +150,25 @@
 
 (defn access-decision [loopback? configured-token provided-token]
   (cond
-    loopback?
-    {:ok true :mode :loopback}
-
-    (nil? configured-token)
-    {:ok false
-     :status 403
-     :payload (bridge/error-result :auth
-                                   "Remote daemon access disabled"
-                                   "Set PHONEMIC_DAEMON_TOKEN and send it as Authorization: Bearer <token>")}
-
-    (= configured-token provided-token)
+    (and configured-token (= configured-token provided-token))
     {:ok true :mode :token}
 
-    :else
+    configured-token
     {:ok false
      :status 401
      :payload (bridge/error-result :auth
                                    "Invalid or missing daemon token"
-                                   "Send Authorization: Bearer <token> or X-Phonemic-Token")}))
+                                   "Send Authorization: Bearer <token> or X-Phonemic-Token. Loopback requests also require the token when daemon auth is enabled")}
+
+    loopback?
+    {:ok true :mode :loopback}
+
+    :else
+    {:ok false
+     :status 403
+     :payload (bridge/error-result :auth
+                                   "Remote daemon access disabled"
+                                   "Set PHONEMIC_DAEMON_TOKEN and send it as Authorization: Bearer <token>")}))
 
 (defn request-access [^HttpExchange exchange configured-token]
   (let [remote-address (some-> exchange .getRemoteAddress .getAddress)
@@ -171,7 +176,7 @@
     (access-decision (loopback-address? remote-address) configured-token provided-token)))
 
 (defn- write-json! [^HttpExchange exchange status payload]
-  (let [bytes (to-json-bytes payload)]
+  (let [bytes (to-json-bytes (bridge/sanitize-result payload))]
     (.add (.getResponseHeaders exchange) "Content-Type" "application/json")
     (.sendResponseHeaders exchange status (long (alength bytes)))
     (with-open [os (.getResponseBody exchange)]
@@ -184,10 +189,10 @@
 
 (defn- session-response [state runtime]
   (merge {:ok true :session @state}
-          (precaution-response runtime)
+         (precaution-response runtime)
          {:access {:token-required? (boolean (:auth-token @runtime))
                    :loopback-only? (nil? (:auth-token @runtime))}}
-          (pipewire/status runtime)))
+         (pipewire/status runtime)))
 
 (defn- blocked-by-speaker-loop? [runtime]
   (let [{:keys [speaker-mode allow-loop-risk]} @runtime]
@@ -375,16 +380,117 @@
        sort
        vec))
 
+;; Bluetooth device parsing
+(def ^:private bluetooth-mac-pattern
+  #"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+
+(defn- bluetooth-available? []
+  "Check if Bluetooth is available on the system"
+  (let [result (sh/sh "bluetoothctl" "--version")]
+    (zero? (:exit result))))
+
+(defn- parse-bluetooth-devices [output]
+  (->> (str/split-lines (or output ""))
+       (keep (fn [line]
+               (let [trimmed (str/trim line)]
+                 (when-not (str/blank? trimmed)
+                   (let [[mac & name-parts] (str/split trimmed #"\s+" 2)]
+                     (when (and mac (re-matches bluetooth-mac-pattern mac))
+                       {:mac mac
+                        :name (when (seq name-parts)
+                                (str/trim (first name-parts)))}))))))
+       vec))
+
+(defn- discover-bluetooth-peers []
+  (if-not (bluetooth-available?)
+    {:ok false
+     :error {:type :bluetooth
+             :message "Bluetooth not available"
+             :hint "Ensure Bluetooth is enabled on the system"}}
+    (let [;; First get paired devices
+          paired-result (sh/sh "bluetoothctl" "devices" "paired")
+          paired-peers (if (zero? (:exit paired-result))
+                         (parse-bluetooth-devices (:out paired-result))
+                         [])
+          ;; Also try to get all known devices
+          all-result (sh/sh "bluetoothctl" "devices")
+          all-peers (if (zero? (:exit all-result))
+                      (parse-bluetooth-devices (:out all-result))
+                      [])
+          ;; Combine and deduplicate by MAC
+          peers-map (into {} (map (fn [p] [(:mac p) p]) (into paired-peers all-peers)))
+          peers (vals peers-map)]
+      (if (seq peers)
+        {:ok true
+         :peers (mapv (fn [p]
+                        (or (:name p) (:mac p)))
+                      peers)
+         :details peers
+         :source "bluetoothctl"}
+        {:ok false
+         :error {:type :bluetooth
+                 :message "No Bluetooth devices found"
+                 :hint "Pair devices using bluetoothctl or system settings"}}))))
+
+(defn- scan-bluetooth []
+  "Start a brief Bluetooth scan for discovering new devices"
+  (let [scan-result (sh/sh "bluetoothctl" "--timeout" "5" "scan" "on")
+        _ (Thread/sleep 6000)
+        devices-result (sh/sh "bluetoothctl" "devices")
+        _ (sh/sh "bluetoothctl" "scan" "off")]
+    (if (and (zero? (:exit scan-result))
+             (zero? (:exit devices-result)))
+      {:ok true :output (:out devices-result)}
+      (bridge/error-result :bluetooth
+                           "Bluetooth scan failed"
+                           "Check that Bluetooth is enabled, then retry discovery"))))
+
+(defn- connect-bluetooth-device [peer]
+  "Connect to a Bluetooth device by name or MAC address"
+  (if-not (bluetooth-available?)
+    {:ok false
+     :error {:type :bluetooth
+             :message "Bluetooth not available"
+             :hint "Ensure Bluetooth is enabled on the system"}}
+    (let [value (str/trim peer)
+          resolved-mac (cond
+                         (re-matches bluetooth-mac-pattern value)
+                         value
+
+                         :else
+                         (let [devices-result (sh/sh "bluetoothctl" "devices")
+                               devices (if (zero? (:exit devices-result))
+                                         (parse-bluetooth-devices (:out devices-result))
+                                         [])]
+                           (some (fn [d]
+                                   (when (= (:name d) value)
+                                     (:mac d)))
+                                 devices)))]
+      (if resolved-mac
+        (let [connect-result (sh/sh "bluetoothctl" "connect" resolved-mac)
+              output (str/lower-case (str (:out connect-result) "\n" (:err connect-result)))]
+          (if (or (zero? (:exit connect-result))
+                  (str/includes? output "connection successful")
+                  (str/includes? output "connected"))
+            {:ok true :mac resolved-mac}
+            {:ok false
+             :error {:type :bluetooth
+                     :message "Bluetooth connection failed"
+                     :hint "Check that the device is paired, powered on, and in range"}}))
+        {:ok false
+         :error {:type :bluetooth
+                 :message "Device not found"
+                 :hint "Provide MAC address or pair device first"}}))))
+
 (defn- discover-adb-devices []
-  (let [{:keys [exit out err]} (sh/sh "adb" "devices" "-l")
+  (let [{:keys [exit out]} (sh/sh "adb" "devices" "-l")
         peers (if (zero? exit) (parse-adb-devices out) [])]
     (if (zero? exit)
       {:ok true :peers peers :source "adb-devices"}
       {:ok false
        :error {:type :network
                :message "Failed to discover ADB devices"
-               :hint (or (some-> err str/trim not-empty)
-                         "Install adb and verify USB/ADB access")}})))
+               :hint "Install adb and confirm device access is enabled"}})))
 
 (defn- discover-adb-peers []
   (let [result (discover-adb-devices)]
@@ -455,9 +561,7 @@
             {:ok false
              :error {:type :network
                      :message "ADB connect failed"
-                     :hint (or (some-> err str/trim not-empty)
-                               (some-> out str/trim not-empty)
-                               "Verify adb tcp endpoint and pairing")}}))
+                     :hint "Verify the device endpoint is reachable and accepts ADB pairing"}}))
 
         (some #{value} (:peers result))
         {:ok true :peer value}
@@ -468,10 +572,33 @@
                  :message "ADB device not available"
                  :hint "Run adb devices and choose a connected serial"}}))
 
+    :bluetooth
+    (let [value (some-> peer str/trim not-empty)
+          result (discover-bluetooth-peers)]
+      (cond
+        (not (:ok result))
+        result
+
+        (str/blank? value)
+        ;; No peer specified, try to auto-connect to first available
+        (if (seq (:peers result))
+          {:ok true :peer (first (:peers result))}
+          {:ok false
+           :error {:type :bluetooth
+                   :message "No Bluetooth device specified"
+                   :hint "Provide device name or MAC address"}})
+
+        :else
+        ;; Try to connect to specified device
+        (let [connect-result (connect-bluetooth-device value)]
+          (if (:ok connect-result)
+            {:ok true :peer value}
+            connect-result))))
+
     {:ok true :peer peer}))
 
 (defn- discover-wifi-peers [state]
-  (let [{:keys [exit out err]} (sh/sh "ip" "neigh" "show")
+  (let [{:keys [exit out]} (sh/sh "ip" "neigh" "show")
         base-peers (if (zero? exit)
                      (parse-ip-neigh-peers out)
                      [])
@@ -489,19 +616,17 @@
       [500 {:ok false
             :error {:type :network
                     :message "Failed to discover Wi-Fi peers"
-                    :hint (or (some-> err str/trim not-empty)
-                              "ip neigh command unavailable")}}])))
+                    :hint "Check local network access and retry peer discovery"}}])))
 
 (defn- route-peers-discover [state body]
-  (let [transport (some-> (:transport body) keyword)]
-    (case transport
-      :wifi (discover-wifi-peers state)
-      :adb (discover-adb-peers)
-      :usb (discover-usb-peers)
-      [400 {:ok false
-            :error {:type :validation
-                    :message "Unsupported discovery transport"
-                    :hint "Use transport=wifi|adb|usb"}}])))
+  (let [transport (some-> (:transport body) keyword)
+        result (transport/discover-peers transport)]
+    (if (:ok result)
+      [200 {:ok true
+            :transport (name transport)
+            :peers (:peers result)
+            :source (:source result)}]
+      [500 result])))
 
 (defn- route-not-found []
   [404 {:ok false :error {:type :route :message "Not found"}}])
@@ -526,7 +651,7 @@
                ["POST" "/disconnect"]
                ["POST" "/audio/precaution"]
                ["POST" "/audio/config"]}
-              route))
+             route))
 
 (defn- handle! [state runtime ^HttpExchange exchange]
   (let [path (.getPath (.getRequestURI exchange))
@@ -547,11 +672,12 @@
                 (save-config! state runtime))
               (write-json! exchange status payload)))))
       (catch Throwable t
+        (log/error t "Daemon handler error")
         (write-json! exchange 500
                      {:ok false
                       :error {:type :internal
-                              :message "Daemon handler failure"
-                              :hint (.getMessage t)}})))))
+                              :message "Internal daemon error"
+                              :hint "Check daemon logs for details"}})))))
 
 (defn start-server! [{:keys [host port]}]
   (let [lock-result (acquire-daemon-lock! host port)]
@@ -562,13 +688,13 @@
           config (load-config)
           state (initial-state config)
           runtime (initial-runtime config)]
-    (.addShutdownHook (Runtime/getRuntime)
-                      (Thread. (fn []
-                                 (pipewire/stop-audio-writer! runtime)
-                                 (pipewire/teardown-virtual-mic! runtime)
-                                 (pipewire/shutdown-native-runtime!)
-                                 (release-daemon-lock! lock-state))))
-    (.createContext server "/" (reify HttpHandler (handle [_ exchange] (handle! state runtime exchange))))
-    (.setExecutor server nil)
-    (.start server)
-    server)))
+      (.addShutdownHook (Runtime/getRuntime)
+                        (Thread. (fn []
+                                   (pipewire/stop-audio-writer! runtime)
+                                   (pipewire/teardown-virtual-mic! runtime)
+                                   (pipewire/shutdown-native-runtime!)
+                                   (release-daemon-lock! lock-state))))
+      (.createContext server "/" (reify HttpHandler (handle [_ exchange] (handle! state runtime exchange))))
+      (.setExecutor server nil)
+      (.start server)
+      server)))

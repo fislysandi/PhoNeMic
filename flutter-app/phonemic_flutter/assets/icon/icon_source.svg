@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1E1E2E"/>
+      <stop offset="100%" stop-color="#2D2D3F"/>
+    </linearGradient>
+    <linearGradient id="pink-glow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF4081"/>
+      <stop offset="100%" stop-color="#F50057"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background: dark rounded square (for adaptive icon) -->
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+
+  <!-- Phone body -->
+  <rect x="176" y="96" width="160" height="320" rx="32"
+        fill="none" stroke="url(#pink-glow)" stroke-width="20"/>
+  <!-- Phone top (earpiece area) -->
+  <rect x="236" y="116" width="40" height="6" rx="3" fill="#FF4081"/>
+  <!-- Phone home button -->
+  <circle cx="256" cy="380" r="10" fill="none" stroke="#FF4081" stroke-width="4"/>
+
+  <!-- Sound waves radiating from phone mic area (upper right) -->
+  <!-- Wave 1 (innermost) -->
+  <path d="M 360 180 Q 400 220 360 260"
+        fill="none" stroke="#FF4081" stroke-width="10" stroke-linecap="round"
+        opacity="0.4">
+    <animate attributeName="opacity" values="0.4;0.2;0.4" dur="2s" repeatCount="indefinite"/>
+  </path>
+  <!-- Wave 2 -->
+  <path d="M 390 155 Q 445 220 390 285"
+        fill="none" stroke="#F50057" stroke-width="10" stroke-linecap="round"
+        opacity="0.6">
+    <animate attributeName="opacity" values="0.6;0.3;0.6" dur="2s" repeatCount="indefinite"/>
+  </path>
+  <!-- Wave 3 (outermost) -->
+  <path d="M 420 130 Q 490 220 420 310"
+        fill="none" stroke="#FF4081" stroke-width="10" stroke-linecap="round"
+        opacity="0.3">
+    <animate attributeName="opacity" values="0.3;0.15;0.3" dur="2s" repeatCount="indefinite"/>
+  </path>
+
+  <!-- Mic icon indicator at bottom -->
+  <circle cx="256" cy="460" r="12" fill="#FF4081" opacity="0.8"/>
+</svg>
